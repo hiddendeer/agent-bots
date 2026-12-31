@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -440,13 +439,10 @@ function parseStringArray(val: unknown): string[] | undefined {
 }
 
 const STATIC_FILES = new Map<string, { file: string; contentType: string }>([
-  ["/legacy", { file: "index.html", contentType: "text/html; charset=utf-8" }],
   ["/workbench.css", { file: "dist/workbench.css", contentType: "text/css; charset=utf-8" }],
   ["/workbench.js", { file: "dist/workbench.js", contentType: "application/javascript; charset=utf-8" }],
-  ["/", { file: "index.html", contentType: "text/html; charset=utf-8" }],
-  ["/index.html", { file: "index.html", contentType: "text/html; charset=utf-8" }],
-  ["/app.css", { file: "app.css", contentType: "text/css; charset=utf-8" }],
-  ["/app.js", { file: "app.js", contentType: "application/javascript; charset=utf-8" }],
+  ["/", { file: "dist/index.html", contentType: "text/html; charset=utf-8" }],
+  ["/index.html", { file: "dist/index.html", contentType: "text/html; charset=utf-8" }],
 ]);
 
 async function handleApiRequest(
@@ -1410,9 +1406,7 @@ export async function startMcpServer(options?: {
     );
     if (staticAsset && method === "GET") {
       try {
-        const useBuild = pathname !== "/legacy" && staticAsset.file === "index.html"
-          && existsSync(join(webRoot, "dist/index.html"));
-        const content = await readFile(join(webRoot, useBuild ? "dist/index.html" : staticAsset.file));
+        const content = await readFile(join(webRoot, staticAsset.file));
         res.writeHead(200, {
           "Content-Type": staticAsset.contentType,
           "Content-Length": content.length,
@@ -1420,6 +1414,18 @@ export async function startMcpServer(options?: {
         });
         res.end(content);
       } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+          if (pathname === "/" || pathname === "/index.html") {
+            writeJson(res, 503, {
+              error: "工作台前端尚未构建（缺少 web/dist/index.html），请先执行 bun run build:web。",
+              code: "WORKBENCH_DIST_MISSING",
+              cli: "bun run build:web",
+            });
+          } else {
+            writeJson(res, 404, { error: "Not Found" });
+          }
+          return;
+        }
         writeJson(res, 500, {
           error: `读取工作台静态资源失败: ${err instanceof Error ? err.message : String(err)}`,
         });
