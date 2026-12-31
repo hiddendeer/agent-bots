@@ -38,7 +38,10 @@ async function main(): Promise<void> {
     const capRes = await client.callTool({ name: "list_bot_capabilities", arguments: {} });
     const capData = JSON.parse(getFirstText(capRes)) as { bots: Array<{ id: string }> };
     console.log(`[smoke] list_bot_capabilities -> ${capData.bots.length} bots`);
-    assert(capData.bots.length === 6, `Expected 6 bots, got ${capData.bots.length}`);
+    const ids = new Set((capData.bots as { id: string }[]).map((bot) => bot.id));
+    for (const id of ["bot-prd-reviewer", "bot-rd-planner", "bot-qa-designer", "bot-reviewer", "bot-coder", "bot-verifier"]) {
+      assert(ids.has(id), `Missing built-in bot: ${id}`);
+    }
 
     // 3. 异步提交 prd-review 任务，校验立即返回（< 2000ms）
     const submitStart = Date.now();
@@ -76,14 +79,15 @@ async function main(): Promise<void> {
       console.log(
         `[smoke] poll #${i + 1} -> status=${record.status} stage=${record.currentStage} bot=${record.assignedBotId}`,
       );
-      if (record.status === "DONE" || record.status === "FAILED") {
+      if (record.status === "IN_REVIEW" || record.status === "DONE" || record.status === "FAILED") {
         finalRecord = record;
         break;
       }
     }
 
     assert(finalRecord, "Task did not finish within timeout");
-    assert.equal(finalRecord.status, "DONE", `Task failed: ${String(finalRecord.error ?? "")}`);
+    assert.equal(finalRecord.status, "IN_REVIEW", `Task failed: ${String(finalRecord.error ?? "")}`);
+    assert.equal(finalRecord.currentStage, "in_review");
     const prdReport = String(finalRecord.prdReport ?? "");
     assert(prdReport.includes("功能清单"), "prdReport missing 功能清单 section");
 
