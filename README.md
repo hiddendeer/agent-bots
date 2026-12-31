@@ -53,7 +53,7 @@ Pop-Location
 bun run build:web
 ```
 
-启动工作台后，`/` 默认加载 `web/dist`，`/legacy` 保留原版。未构建时首页回退到原版。开发时保持后端运行，另开终端在根目录执行 `bun run dev`。Vite 将接口和事件流转发到本机 8787 端口，自定义端口时在两个终端设置相同的 `MCP_PORT`。
+启动工作台后，`/` 直接加载 `web/dist` 构建产物（未构建时返回 `503 WORKBENCH_DIST_MISSING`，请先执行 `bun run build:web`）。开发时保持后端运行，另开终端在根目录执行 `bun run dev`。Vite 将接口和事件流转发到本机 8787 端口，自定义端口时在两个终端设置相同的 `MCP_PORT`。
 
 - 主题集中在 `web/ui/style.css`。沿用 Astryx Neutral，主色用于首要操作和选中态，绿、琥珀、红分别表示完成、等待与异常。状态同时显示图标和文字。
 - 正文 14px，辅助文字 12–13px，页面标题 25px。间距以 4px 为基准，内容面板圆角 14px，控件圆角 8–10px。宽度不超过 850px 时收起侧栏，700px 以内使用紧凑任务行。
