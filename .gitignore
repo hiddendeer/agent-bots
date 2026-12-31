@@ -17,3 +17,9 @@ web/dist/
 
 # Logs
 *.log
+
+# Go / CLI build artifacts
+*.exe
+*.test
+*.out
+spikes/acp-cli/abp
