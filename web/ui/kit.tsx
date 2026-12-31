@@ -1,5 +1,4 @@
-import { Button, type ButtonProps } from "@astryxdesign/core";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef, type ButtonHTMLAttributes, type ReactNode, type FormEvent } from "react";
 const Report = lazy(() => import("./Markdown"));
 export function Markdown({ text }: { text: string }) {
   return (
@@ -8,7 +7,6 @@ export function Markdown({ text }: { text: string }) {
     </Suspense>
   );
 }
-import { useEffect, useRef, type ReactNode, type FormEvent } from "react";
 import {
   Inbox,
   X,
@@ -23,18 +21,32 @@ import { statuses, type Task } from "./data";
 export function Action({
   children,
   primary = false,
+  icon,
+  isLoading = false,
+  isDisabled = false,
+  className,
+  type = "button",
+  disabled,
   ...props
-}: Omit<ButtonProps, "label" | "children"> & {
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> & {
   children: string;
   primary?: boolean;
+  icon?: ReactNode;
+  isLoading?: boolean;
+  isDisabled?: boolean;
 }) {
   return (
-    <Button
-      variant={primary ? "primary" : "secondary"}
-      label={children}
-      type="button"
+    <button
       {...props}
-    />
+      type={type}
+      disabled={disabled || isLoading || isDisabled}
+      className={["action-btn", primary ? "primary" : "", className]
+        .filter(Boolean)
+        .join(" ")}
+    >
+      {icon}
+      {isLoading ? "处理中…" : children}
+    </button>
   );
 }
 export function Empty({ children = "暂无内容" }: { children?: ReactNode }) {
@@ -190,61 +202,14 @@ export function Avatar({
   name: string;
   large?: boolean;
 }) {
-  const seed = Array.from(name).reduce((v, c) => v + c.charCodeAt(0), 0);
-  const colors = [
-    "#7663d8",
-    "#348bc8",
-    "#209780",
-    "#d07641",
-    "#5371d6",
-    "#c36087",
-  ];
+  const label = name.trim().slice(0, 1) || "?";
   return (
     <span
       title={name}
-      className={"avatar " + (large ? "large" : "")}
-      style={{ color: colors[seed % 6] }}
+      aria-label={name}
+      className={"avatar" + (large ? " large" : "")}
     >
-      <svg viewBox="0 0 40 40" aria-hidden="true">
-        <path d="M5 43Q6 28 20 28T35 43" fill="currentColor" />
-        <rect x="16" y="23" width="8" height="10" rx="4" fill="#efb387" />
-        <path
-          d={
-            seed % 2
-              ? "M8 26Q5 4 20 5Q34 5 32 27L26 29H12Z"
-              : "M9 21Q4 5 19 5Q34 4 31 21Z"
-          }
-          fill="#302f44"
-        />
-        <rect x="11" y="8" width="18" height="20" rx="9" fill="#ffd3ae" />
-        <path
-          d={
-            seed % 3
-              ? "M10 16Q7 5 20 5Q32 5 30 17L23 11Q20 15 10 16"
-              : "M10 16Q7 5 20 5Q32 5 30 16L25 15L23 11L22 15Z"
-          }
-          fill="#302f44"
-        />
-        <path
-          d="M16 18v1m8-1v1"
-          stroke="#302f44"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-        <path
-          d="M18 23q2 2 4 0"
-          fill="none"
-          stroke="#a35849"
-          strokeLinecap="round"
-        />
-        {seed % 3 === 1 && (
-          <path
-            d="M12 17h7v4h-7zM21 17h7v4h-7zM19 18h2"
-            fill="none"
-            stroke="#302f44"
-          />
-        )}
-      </svg>
+      {label}
     </span>
   );
 }

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { LayerProvider } from "@astryxdesign/core";
 import {
   Activity,
   BookOpen,
@@ -21,6 +20,8 @@ import { Team, Memory, Market, Stream } from "./Resources";
 import { Lobby } from "./Lobby";
 import { DesktopDoctor } from "./DesktopDoctor";
 import "./style.css";
+import { Desk } from "./Desk";
+import "./desk.css";
 
 const desktop =
   new URLSearchParams(location.search).get("desktop") === "1" ||
@@ -37,7 +38,7 @@ const pages = [
   ["同事市场", Store],
 ] as const;
 const routes = ["tasks", "lobby", "stream", "team", "memory", "market"];
-const route = () => Math.max(0, routes.indexOf(location.hash.slice(1)));
+const route = () => routes.indexOf(location.hash.slice(1));
 function App() {
   const data = useStore();
   const [page, visit] = useState(route),
@@ -111,6 +112,11 @@ function App() {
   }, [notice]);
   const task = data.tasks.find((t) => t.taskId === id);
   const common = { data, run, busy, query: search.trim().toLowerCase(), open };
+  if (page === -1) return (
+    <Desk data={data} run={run} busy={busy} open={open}>
+      {task && <Detail key={id} {...common} task={task} close={() => open("")} />}
+    </Desk>
+  );
   return (
     <div className={"app " + (collapsed ? "toggle" : "")}>
       <button
@@ -144,12 +150,13 @@ function App() {
               >
                 <Icon />
                 {name}
-                {i === 0 && <span>{data.tasks.length}</span>}
+                {i === 0 && data.ready && <span>{data.tasks.length}</span>}
               </a>
             </div>
           ))}
         </nav>
         <div className="bottom">
+          <a href="#desk">返回操作台 <ArrowUpRight size={15} /></a>
           <a href="/legacy">
             原版工作台 <ArrowUpRight size={15} />
           </a>
@@ -208,12 +215,28 @@ function App() {
           {data.sync === "正在重连" && (
             <p className="warning">与工作台服务的连接已中断，正在自动重连。</p>
           )}
-          {page === 0 && <Board {...common} create={() => create({})} />}
-          {page === 1 && <Lobby {...common} create={create} />}
-          {page === 2 && <Stream {...common} />}
-          {page === 3 && <Team {...common} />}
-          {page === 4 && <Memory {...common} />}
-          {page === 5 && <Market {...common} />}
+          {data.failure ? (
+            <p className="warning" role="alert">
+              {data.failure} <button className="link" onClick={data.reconnect}>重新连接</button>
+            </p>
+          ) : !data.ready && data.sync !== "正在重连" && (
+            <p role="status">正在读取工作台数据…</p>
+          )}
+          {data.ready && (
+            <>
+              {data.backendMode === "go-only" && (
+                <p className="warning" role="status">
+                  纯 Go 模式 · 当前显示只读快照。可运行本机检测，编辑任务请切换到混合模式。
+                </p>
+              )}
+              {page === 0 && <Board {...common} create={() => create({})} />}
+              {page === 1 && <Lobby {...common} create={create} />}
+              {page === 2 && <Stream {...common} />}
+              {page === 3 && <Team {...common} />}
+              {page === 4 && <Memory {...common} />}
+              {page === 5 && <Market {...common} />}
+            </>
+          )}
         </div>
       </main>
       {draft && (
@@ -225,8 +248,4 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(
-  <LayerProvider>
-    <App />
-  </LayerProvider>,
-);
+createRoot(document.getElementById("root")!).render(<App />);

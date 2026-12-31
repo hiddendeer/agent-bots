@@ -5,22 +5,23 @@ import type {
   runAbpReadonlyProbe,
 } from "../../src/mcp/abp-bridge";
 import { Action, Modal } from "./kit";
-import { api } from "./data";
+import { api, checkResponse } from "./data";
 
 type Report = Awaited<ReturnType<typeof runAbpDoctor>>;
 type Probe = Awaited<ReturnType<typeof runAbpReadonlyProbe>>;
 
-export function DesktopDoctor() {
+export function DesktopDoctor({ compact = false }: { compact?: boolean }) {
+  const [expanded, expand] = useState(false);
   const [report, setReport] = useState<Report>();
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
   const [attempt, refresh] = useState(0);
   const [visible, show] = useState(false);
   const [result, setResult] = useState<Probe>();
   const [probing, setProbing] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
   async function checkEngine() {
     setProbing(true);
-    setFailed(false);
+    setFailed("");
     setResult(undefined);
     try {
       setResult(
@@ -30,8 +31,8 @@ export function DesktopDoctor() {
           timeout: 30,
         }),
       );
-    } catch {
-      setFailed(true);
+    } catch (e) {
+      setFailed(e instanceof Error && e.name === "Error" ? e.message : "无法连接检测服务。");
     } finally {
       setProbing(false);
     }
@@ -47,12 +48,12 @@ export function DesktopDoctor() {
           signal: controller.signal,
           cache: "no-store",
         });
-        if (!response.ok) throw Error();
+        await checkResponse(response);
         const data: Report = await response.json();
         if (!data.doctor || !Array.isArray(data.summaryCards)) throw Error();
         if (!controller.signal.aborted) setReport(data);
-      } catch {
-        setError(true);
+      } catch (e) {
+        setError(e instanceof Error && e.name === "Error" && e.message || "无法读取本机状态，请运行 abp doctor --json 检查后重试。");
       } finally {
         clearTimeout(timer);
       }
@@ -66,10 +67,11 @@ export function DesktopDoctor() {
 
   const checks = report?.summaryCards ?? [];
   return (
-    <section className="doctor" aria-label="本机环境">
-      <div className="doctor-title">
+    <section className={"doctor" + (compact ? " compact" : "") +
+      (compact && !expanded && !error && report?.doctor?.summary?.ready && checks.every(c => c.available) ? " folded" : "")} aria-label="本机环境">
+      <div className="doctor-title" data-issue={!!error || checks.some(c=>!c.available) || (!loading && !report?.doctor?.summary?.ready)}>
         <Activity size={17} />
-        <strong>Doctor</strong>
+        {compact ? <button onClick={() => expand(!expanded)} title="展开或收起环境详情">Doctor</button> : <strong>Doctor</strong>}
         <small role="status">
           {loading
             ? "检测中…"
@@ -82,7 +84,7 @@ export function DesktopDoctor() {
       </div>
       {error ? (
         <span className="doctor-error">
-          无法读取本机状态，请运行 <code>abp doctor --json</code> 检查后重试。
+          {error}
         </span>
       ) : (
         <ul>
@@ -108,6 +110,7 @@ export function DesktopDoctor() {
                 <span>
                   {label}
                   <small>{available ? version || status : status}</small>
+                  {compact && !available && fix && <small>{fix}</small>}
                 </span>
               </li>
             );
@@ -121,7 +124,7 @@ export function DesktopDoctor() {
         title="abp doctor --json"
         onClick={() => {
           setReport(undefined);
-          setError(false);
+          setError("");
           refresh(attempt + 1);
         }}
       >
@@ -151,7 +154,8 @@ export function DesktopDoctor() {
               {result.result?.state ? " · " + String(result.result.state) : ""}
             </p>
           )}
-          {(failed || (result && !result.ok)) && (
+          {failed && <p className="warning" role="alert">{failed}</p>}
+          {result && !result.ok && (
             <p className="warning">
               请检查 abp daemon 是否运行，并确认 Antigravity ACP 已就绪。可用
               abp doctor --json 复查。

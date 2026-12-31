@@ -55,10 +55,10 @@ const groups: Record<string, string[]> = {
   异常: ["FAILED", "ABORTED"],
 };
 const metrics = [
-  ["全部任务", Layers3, "#5169eb"],
-  ["执行中", Loader, "#3187e8"],
-  ["待验收", Clock3, "#e49427"],
-  ["已完成", CircleCheckBig, "#1aad87"],
+  ["全部任务", Layers3, "#24262b"],
+  ["执行中", Loader, "#6f6f76"],
+  ["待验收", Clock3, "#6f6f76"],
+  ["已完成", CircleCheckBig, "#6f6f76"],
 ] as const;
 function Members({ task: t, data }: { task: Task; data: Data }) {
   const ids = t.teamMembers?.length
@@ -456,7 +456,7 @@ export function Detail({
                 <h3>
                   {m.fromBotName} · 第 {m.round} 轮
                 </h3>
-                <p>{m.content || m.message}</p>
+                <Markdown text={m.content || m.message || ""} />
               </article>
             ))
           ) : (
@@ -511,6 +511,7 @@ export function Detail({
         <div className="actions">
           {active ? (
             <Action
+              className="danger"
               onClick={() => {
                 if (confirm("确定中止此任务？")) void act("abort");
               }}
@@ -530,6 +531,7 @@ export function Detail({
           ) : (
             <>
               <Action
+                className="danger"
                 onClick={() => {
                   if (confirm("确定删除这条任务记录？")) void act("");
                 }}

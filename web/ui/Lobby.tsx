@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Send, Trash2, Quote, X } from "lucide-react";
-import { type Data, type Draft, type Run, api, time, urlId } from "./data";
+import { type Data, type Draft, type Run, api, checkResponse, time, urlId } from "./data";
 import { Action, Avatar, Empty, Markdown } from "./kit";
 
 export function Lobby({
@@ -66,7 +66,8 @@ export function Lobby({
         }),
         signal: controller.signal,
       });
-      if (!res.ok || !res.body) throw Error("发送失败 " + res.status);
+      await checkResponse(res);
+      if (!res.body) throw Error("未收到消息流");
       write("");
       cite("");
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -156,9 +157,10 @@ export function Lobby({
                 提炼任务
               </Action>
               <button
-                className="icon"
+                className="icon danger"
                 disabled={busy}
                 aria-label="删除讨论"
+                title="删除讨论"
                 onClick={() => {
                   if (confirm("确定删除该讨论？"))
                     void run(async () => {
@@ -240,7 +242,7 @@ export function Lobby({
               {!topic.messages.length && (
                 <Empty>输入需求，用 @ 邀请 AI 同事</Empty>
               )}
-              {live && <p>{live}</p>}
+              {live && <Markdown text={live} />}
               <div ref={end} />
             </div>
             <div className="composer">

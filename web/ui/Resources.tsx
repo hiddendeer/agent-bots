@@ -309,6 +309,7 @@ export function Team({ data, query, run, busy }: Props) {
                   </button>
                   {!b.builtin && (
                     <button
+                      className="danger"
                       onClick={() => {
                         if (confirm("确定删除同事 " + b.name + "？"))
                           void run(
@@ -390,6 +391,7 @@ export function Memory({ data, query, run, busy }: Props) {
               <small>{m.tags.join(" · ")}</small>
               <div className="actions">
                 <button
+                  className="danger"
                   onClick={() => {
                     if (confirm("确认删除记忆？"))
                       void run(() => api(path, undefined, "DELETE"), "已删除");
@@ -701,7 +703,7 @@ export function Stream({ data, query, open, run }: Props) {
           >
             <Activity
               size={18}
-              color={s.status === "error" ? "#d34545" : "#536ae5"}
+              color={s.status === "error" ? "#d34545" : "#6f6f76"}
             />
             <span className="min-w-0">
               <strong>{s.title}</strong>
