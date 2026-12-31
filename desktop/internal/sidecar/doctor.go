@@ -1,6 +1,7 @@
 package sidecar
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -122,6 +124,49 @@ func CacheDir() string {
 		base = os.TempDir()
 	}
 	return filepath.Join(base, "pi-workbench-desktop")
+}
+
+// DefaultStateDir returns the durable directory for auth metadata and task persistence,
+// decoupled from ephemeral `abp daemon` run-* directories.
+func DefaultStateDir() string {
+	if v := strings.TrimSpace(os.Getenv("ABP_STATE_DIR")); v != "" {
+		return v
+	}
+	return filepath.Join(CacheDir(), "state")
+}
+
+var taskIDFormatRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
+// EngineListResult wraps the exact `abp engine list --json` output with CLI provenance.
+type EngineListResult struct {
+	CLI       string         `json:"cli"`
+	ExitCode  int            `json:"exitCode"`
+	CheckedAt string         `json:"checkedAt"`
+	OK        bool           `json:"ok"`
+	Result    map[string]any `json:"result"`
+	Error     string         `json:"error"`
+	Fix       string         `json:"fix"`
+}
+
+// AbpTaskStatusResult wraps `abp status <taskId> --json`.
+type AbpTaskStatusResult struct {
+	CLI      string         `json:"cli"`
+	TaskID   string         `json:"taskId"`
+	ExitCode int            `json:"exitCode"`
+	OK       bool           `json:"ok"`
+	Result   map[string]any `json:"result"`
+	Stderr   string         `json:"stderr"`
+}
+
+// StreamEvent represents one NDJSON line emitted by `abp run --stream`.
+type StreamEvent struct {
+	TS      string         `json:"ts"`
+	Ms      int64          `json:"ms"`
+	TaskID  string         `json:"taskId"`
+	Engine  string         `json:"engine"`
+	Seq     int            `json:"seq"`
+	Type    string         `json:"type"`
+	Payload map[string]any `json:"payload"`
 }
 
 // ResolveAbpBinary locates the `abp` executable: explicit override > ABP_BIN > PATH.
@@ -375,6 +420,264 @@ func RunReadonlyProbe(ctx context.Context, abpOverride, abpHome, engine, probe s
 		var parsed map[string]any
 		if json.Unmarshal(trimmed, &parsed) == nil {
 			out.Parsed = parsed
+		}
+	}
+	out.OK = out.ExitCode == 0
+	if !out.OK {
+		if out.ExitCode == 10 {
+			out.Fix = "Ensure abp daemon is running with matching ABP_HOME and run: abp doctor --json"
+		} else {
+			out.Fix = "Inspect details and retry in CLI: " + cli
+		}
+	}
+	return out, nil
+}
+
+// RunEngineList executes `abp engine list --json` and returns the structured payload.
+func RunEngineList(ctx context.Context, abpOverride string) EngineListResult {
+	res := EngineListResult{
+		CLI:       "abp engine list --json",
+		CheckedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	bin, err := ResolveAbpBinary(abpOverride)
+	if err != nil {
+		res.ExitCode = 10
+		res.Error = err.Error()
+		res.Fix = "Build abp from spikes/acp-cli and add its directory to User PATH (or set ABP_BIN), then run: abp engine list --json"
+		return res
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, "engine", "list", "--json")
+	proc.HideConsole(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	exitCode := 0
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 10
+		}
+	}
+	res.ExitCode = exitCode
+	trimmed := bytes.TrimSpace(stdout.Bytes())
+	if len(trimmed) > 0 {
+		var parsed map[string]any
+		if json.Unmarshal(trimmed, &parsed) == nil {
+			res.Result = parsed
+			res.OK = exitCode == 0
+			if !res.OK {
+				res.Error = fmt.Sprintf("exit_%d", exitCode)
+				res.Fix = "Inspect missing engines and run: abp doctor --json"
+			}
+			return res
+		}
+	}
+	res.Error = "invalid_engine_list_json"
+	if s := strings.TrimSpace(stderr.String()); s != "" {
+		res.Error = res.Error + ": " + s
+	}
+	res.Fix = "Ensure abp is executable and up to date, then run: abp engine list --json"
+	return res
+}
+
+// GetAbpTaskStatus queries a live abp daemon via `abp status <taskId> --json`.
+func GetAbpTaskStatus(ctx context.Context, abpOverride, abpHome, taskID string) (AbpTaskStatusResult, error) {
+	if !taskIDFormatRe.MatchString(taskID) {
+		return AbpTaskStatusResult{}, errors.New("invalid taskId format")
+	}
+	args := []string{"status", taskID, "--json"}
+	out := AbpTaskStatusResult{
+		CLI:    "abp " + strings.Join(args, " "),
+		TaskID: taskID,
+	}
+	bin, err := ResolveAbpBinary(abpOverride)
+	if err != nil {
+		out.ExitCode = 10
+		out.Stderr = err.Error()
+		return out, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, args...)
+	proc.HideConsole(cmd)
+	env := os.Environ()
+	if strings.TrimSpace(abpHome) != "" {
+		env = setEnv(env, "ABP_HOME", abpHome)
+	}
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			out.ExitCode = exitErr.ExitCode()
+		} else {
+			out.ExitCode = 10
+			out.Stderr = runErr.Error()
+		}
+	}
+	if s := strings.TrimSpace(stderr.String()); s != "" {
+		out.Stderr = s
+	}
+	trimmed := bytes.TrimSpace(stdout.Bytes())
+	if len(trimmed) > 0 {
+		var parsed map[string]any
+		if json.Unmarshal(trimmed, &parsed) == nil {
+			out.Result = parsed
+		}
+	}
+	out.OK = out.ExitCode == 0
+	return out, nil
+}
+
+// RunReadonlyProbeStream executes a whitelisted readonly `abp run --stream` probe,
+// emitting NDJSON events in real time so callers can persist state before exit.
+func RunReadonlyProbeStream(ctx context.Context, abpOverride, abpHome, engine, probe string, timeoutSec int, onEvent func(StreamEvent)) (ProbeResult, error) {
+	baseArgs, clampedTimeout, err := BuildReadonlyProbeArgs(engine, probe, timeoutSec)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	streamArgs := append([]string(nil), baseArgs...)
+	if len(streamArgs) > 0 && streamArgs[len(streamArgs)-1] == "--json" {
+		streamArgs[len(streamArgs)-1] = "--stream"
+	} else {
+		streamArgs = append(streamArgs, "--stream")
+	}
+	cli := "abp " + strings.Join(baseArgs, " ")
+	out := ProbeResult{
+		CLI:     cli,
+		Engine:  streamArgs[2],
+		Probe:   streamArgs[4],
+		Timeout: clampedTimeout,
+	}
+	bin, err := ResolveAbpBinary(abpOverride)
+	if err != nil {
+		out.ExitCode = 10
+		out.Stderr = err.Error()
+		out.Fix = "Ensure abp is on User PATH (or pass --abp-bin / set ABP_BIN), then run: abp doctor --json"
+		return out, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Duration(clampedTimeout+10)*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, streamArgs...)
+	proc.HideConsole(cmd)
+	env := os.Environ()
+	if strings.TrimSpace(abpHome) != "" {
+		env = setEnv(env, "ABP_HOME", abpHome)
+	}
+	cmd.Env = env
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		out.ExitCode = 10
+		out.Stderr = err.Error()
+		return out, nil
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	started := time.Now()
+	if err := cmd.Start(); err != nil {
+		out.ExitCode = 10
+		out.Stderr = err.Error()
+		out.Fix = "Ensure abp is executable and run: abp doctor --json"
+		return out, nil
+	}
+
+	var (
+		taskID   string
+		state    string
+		reason   string
+		usage    map[string]any
+		errText  string
+		rawLast  map[string]any
+		timeline = make([]any, 0, 16)
+	)
+	scanner := bufio.NewScanner(stdoutPipe)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var evt StreamEvent
+		if json.Unmarshal(line, &evt) != nil {
+			continue
+		}
+		if evt.TaskID != "" && taskID == "" {
+			taskID = evt.TaskID
+		}
+		if evt.Type != "" {
+			timeline = append(timeline, []any{evt.Type, evt.Ms})
+			if evt.Type == "usage" && evt.Payload != nil {
+				usage = evt.Payload
+			}
+			if evt.Type == "task.finished" && evt.Payload != nil {
+				if v, ok := evt.Payload["state"].(string); ok {
+					state = v
+				}
+				if v, ok := evt.Payload["reason"].(string); ok {
+					reason = v
+				}
+				if u, ok := evt.Payload["usage"].(map[string]any); ok {
+					usage = u
+				}
+			}
+			if onEvent != nil {
+				onEvent(evt)
+			}
+		} else {
+			var fallback map[string]any
+			if json.Unmarshal(line, &fallback) == nil {
+				rawLast = fallback
+				if v, ok := fallback["error"].(string); ok && v != "" {
+					errText = v
+				}
+			}
+		}
+	}
+
+	runErr := cmd.Wait()
+	out.DurationMs = time.Since(started).Milliseconds()
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			out.ExitCode = exitErr.ExitCode()
+		} else {
+			out.ExitCode = 10
+			out.Stderr = runErr.Error()
+		}
+	}
+	if s := strings.TrimSpace(stderr.String()); s != "" {
+		out.Stderr = s
+	}
+	if taskID != "" {
+		if state == "" {
+			if out.ExitCode == 0 {
+				state = "DONE"
+			} else {
+				state = "FAILED"
+			}
+		}
+		out.Parsed = map[string]any{
+			"taskId":   taskID,
+			"engine":   out.Engine,
+			"probe":    out.Probe,
+			"state":    state,
+			"reason":   reason,
+			"code":     out.ExitCode,
+			"usage":    usage,
+			"timeline": timeline,
+		}
+	} else if rawLast != nil {
+		out.Parsed = rawLast
+		if errText != "" && out.Stderr == "" {
+			out.Stderr = errText
 		}
 	}
 	out.OK = out.ExitCode == 0

@@ -1,0 +1,402 @@
+package controlplane
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"agent-bots-pi/desktop/internal/auth"
+	"agent-bots-pi/desktop/internal/taskstore"
+)
+
+func TestGoOnlyAuthDegradeAndDurableTaskGet(t *testing.T) {
+	stateDir := t.TempDir()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".runtime", "mcp-tasks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, ".runtime", "bots.json"), []byte(`[{"id":"b1","name":"Bot","enabled":true}]`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, ".runtime", "lobby.json"), []byte(`[]`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, ".runtime", "memories.json"), []byte(`[]`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, ".runtime", "marketplace.json"), []byte(`{"packages":[],"experiencePrs":[]}`), 0o644)
+
+	authMgr, err := auth.New(auth.Config{Mode: auth.ModeStrict, BindHost: "127.0.0.1", StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := taskstore.New(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Upsert(taskstore.TaskRecord{
+		TaskID:   "orphaned-1",
+		Engine:   "mock",
+		Probe:    "read",
+		Mode:     "readonly",
+		State:    taskstore.StateRunning,
+		ExitCode: -1,
+	})
+	recRep, err := store.RecoverOnStartup()
+	if err != nil || len(recRep.RecoveredIDs) != 1 {
+		t.Fatalf("unexpected recovery: %+v err=%v", recRep, err)
+	}
+
+	srv, err := Start(Config{
+		BindHost:    "127.0.0.1",
+		Port:        0,
+		BackendMode: BackendGoOnly,
+		ProjectRoot: root,
+		Auth:        authMgr,
+		TaskStore:   store,
+		Recovery:    recRep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	tok, _, _, err := auth.ReadTokenFile(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unauthenticated /api/overview -> 401
+	resp, err := http.Get(srv.URL() + "/api/overview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+
+	// Cross-site Origin -> 403
+	req, _ := http.NewRequest(http.MethodGet, srv.URL()+"/api/overview", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", resp.StatusCode)
+	}
+
+	// Authorized read -> 200
+	req, _ = http.NewRequest(http.MethodGet, srv.URL()+"/api/overview", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for authorized overview, got %d", resp.StatusCode)
+	}
+
+	// Write route in go-only -> 503 NODE_BACKEND_DISABLED
+	req, _ = http.NewRequest(http.MethodPost, srv.URL()+"/api/tasks", strings.NewReader(`{"requirement":"hi"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errBody map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&errBody)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || errBody["code"] != CodeNodeBackendDisabled {
+		t.Fatalf("expected 503 NODE_BACKEND_DISABLED, got %d %+v", resp.StatusCode, errBody)
+	}
+
+	// Recovered durable task is queryable even without live daemon
+	req, _ = http.NewRequest(http.MethodGet, srv.URL()+"/api/abp/tasks/orphaned-1", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taskBody struct {
+		Source string               `json:"source"`
+		Result taskstore.TaskRecord `json:"result"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&taskBody)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || taskBody.Source != "durable-store" || taskBody.Result.State != taskstore.StateAborted || !taskBody.Result.Recovered {
+		t.Fatalf("unexpected durable task response: code=%d %+v", resp.StatusCode, taskBody)
+	}
+}
+
+func TestLazyNodeProxySingleflightAndIdleReap(t *testing.T) {
+	var starts atomic.Int32
+	var cleanups atomic.Int32
+	var activeTasks atomic.Int32
+
+	p := NewLazyNodeProxy("", 300*time.Millisecond, nil, nil)
+	p.startFunc = func(ctx context.Context) (int, string, func(), error) {
+		starts.Add(1)
+		time.Sleep(80 * time.Millisecond) // widen window for concurrent callers
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/overview" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"counts": map[string]any{"running": activeTasks.Load()},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("proxied:" + r.Header.Get("Authorization")))
+		}))
+		u, _ := url.Parse(upstream.URL)
+		port, _ := strconv.Atoi(u.Port())
+		return port, "tok-secret", func() {
+			cleanups.Add(1)
+			upstream.Close()
+		}, nil
+	}
+	defer p.Stop()
+
+	// Concurrent 3 calls -> exactly 1 upstream start.
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/tasks", nil))
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Bearer tok-secret") {
+				t.Errorf("unexpected proxy response: %d %s", rec.Code, rec.Body.String())
+			}
+		}()
+	}
+	wg.Wait()
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("expected singleflight start count 1, got %d", got)
+	}
+
+	// While running task reported active, idle reaper must NOT reap.
+	activeTasks.Store(1)
+	time.Sleep(420 * time.Millisecond)
+	p.maybeReapIdle()
+	if !p.IsRunning() {
+		t.Fatalf("expected upstream kept alive while activeTasks=1")
+	}
+
+	// Once tasks complete and idle timeout passes, reaper reaps cleanly.
+	activeTasks.Store(0)
+	time.Sleep(420 * time.Millisecond)
+	p.maybeReapIdle()
+	if p.IsRunning() || cleanups.Load() != 1 || p.Status().IdleReaps != 1 {
+		t.Fatalf("expected upstream reaped cleanly, running=%v cleanups=%d status=%+v", p.IsRunning(), cleanups.Load(), p.Status())
+	}
+}
+
+func TestGoHybridSSEHandoverOnLazyNodeStart(t *testing.T) {
+	stateDir := t.TempDir()
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, ".runtime", "mcp-tasks"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, ".runtime", "bots.json"), []byte(`[]`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, ".runtime", "lobby.json"), []byte(`[]`), 0o644)
+
+	authMgr, err := auth.New(auth.Config{Mode: auth.ModeStrict, BindHost: "127.0.0.1", StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := taskstore.New(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Start(Config{
+		BindHost:        "127.0.0.1",
+		Port:            0,
+		BackendMode:     BackendGoHybrid,
+		ProjectRoot:     root,
+		NodeIdleTimeout: 5 * time.Second,
+		Auth:            authMgr,
+		TaskStore:       store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/events" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: live_node\ndata: {\"from\":\"node\"}\n\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+	uu, _ := url.Parse(upstream.URL)
+	uport, _ := strconv.Atoi(uu.Port())
+	srv.NodeProxy().startFunc = func(ctx context.Context) (int, string, func(), error) {
+		return uport, "tok-live", func() {}, nil
+	}
+
+	tok, _, _, _ := auth.ReadTokenFile(stateDir)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL()+"/api/events", nil)
+	sseReq.Header.Set("Authorization", "Bearer "+tok)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	// Trigger lazy Node start from another request while readonly SSE is open.
+	doneRead := make(chan string, 1)
+	go func() {
+		var buf strings.Builder
+		sc := bufio.NewScanner(sseResp.Body)
+		for sc.Scan() {
+			buf.WriteString(sc.Text() + "\n")
+		}
+		doneRead <- buf.String()
+	}()
+	time.Sleep(80 * time.Millisecond)
+	writeReq, _ := http.NewRequest(http.MethodPost, srv.URL()+"/api/tasks", strings.NewReader(`{}`))
+	writeReq.Header.Set("Authorization", "Bearer "+tok)
+	wResp, err := http.DefaultClient.Do(writeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wResp.Body.Close()
+
+	select {
+	case content := <-doneRead:
+		if !strings.Contains(content, `"reconnect":true`) || !strings.Contains(content, "retry: 300") {
+			t.Fatalf("expected reconnect handover event, got: %s", content)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("readonly SSE did not close on lazy Node startup")
+	}
+
+	// Reconnecting /api/events now hits live Node SSE directly.
+	reReq, _ := http.NewRequest(http.MethodGet, srv.URL()+"/api/events", nil)
+	reReq.Header.Set("Authorization", "Bearer "+tok)
+	reResp, err := http.DefaultClient.Do(reReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reResp.Body.Close()
+	sc := bufio.NewScanner(reResp.Body)
+	var live strings.Builder
+	for sc.Scan() {
+		live.WriteString(sc.Text() + "\n")
+	}
+	if !strings.Contains(live.String(), "event: live_node") {
+		t.Fatalf("expected live Node SSE after reconnect, got: %s", live.String())
+	}
+}
+
+func TestLazyNodeProxyFailClosedAndPausedInfraGuard(t *testing.T) {
+	var overviewStatus atomic.Int32
+	var pausedInfra atomic.Int32
+	overviewStatus.Store(http.StatusInternalServerError)
+
+	p := NewLazyNodeProxy("", 150*time.Millisecond, nil, nil)
+	p.startFunc = func(ctx context.Context) (int, string, func(), error) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/overview" {
+				st := int(overviewStatus.Load())
+				if st != http.StatusOK {
+					w.WriteHeader(st)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"counts": map[string]any{"running": 0, "pausedInfra": pausedInfra.Load()},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		u, _ := url.Parse(upstream.URL)
+		port, _ := strconv.Atoi(u.Port())
+		return port, "tok", upstream.Close, nil
+	}
+	defer p.Stop()
+
+	if err := p.EnsureRunning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(220 * time.Millisecond)
+	p.maybeReapIdle()
+	if !p.IsRunning() {
+		t.Fatal("expected fail-closed: upstream must NOT be reaped when /api/overview returns 500")
+	}
+
+	overviewStatus.Store(http.StatusOK)
+	pausedInfra.Store(1)
+	time.Sleep(220 * time.Millisecond)
+	p.maybeReapIdle()
+	if !p.IsRunning() {
+		t.Fatal("expected upstream kept alive while pausedInfra=1")
+	}
+
+	pausedInfra.Store(0)
+	time.Sleep(220 * time.Millisecond)
+	p.maybeReapIdle()
+	if p.IsRunning() {
+		t.Fatal("expected upstream reaped once overview is 200 and active counts are 0")
+	}
+}
+
+func TestAuthTicketEndpointForExternalReuse(t *testing.T) {
+	stateDir := t.TempDir()
+	authMgr, _ := auth.New(auth.Config{Mode: auth.ModeStrict, BindHost: "127.0.0.1", StateDir: stateDir})
+	store, _ := taskstore.New(stateDir)
+	srv, err := Start(Config{
+		BindHost:    "127.0.0.1",
+		Port:        0,
+		BackendMode: BackendGoOnly,
+		Auth:        authMgr,
+		TaskStore:   store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	tok, _, _, _ := auth.ReadTokenFile(stateDir)
+	ticket, err := auth.RequestBootstrapTicket(context.Background(), srv.URL(), tok, "/")
+	if err != nil || ticket == "" {
+		t.Fatalf("RequestBootstrapTicket failed: %v", err)
+	}
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := noRedirect.Get(srv.URL() + "/api/auth/bootstrap?ticket=" + ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := resp.Cookies()
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || len(cookies) == 0 {
+		t.Fatalf("expected 302 with cookie, got %d cookies=%d", resp.StatusCode, len(cookies))
+	}
+	req, _ := http.NewRequest(http.MethodGet, srv.URL()+"/api/auth/status", nil)
+	req.AddCookie(cookies[0])
+	stResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stResp.Body.Close()
+	if stResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 using bootstrapped cookie, got %d", stResp.StatusCode)
+	}
+}

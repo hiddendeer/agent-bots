@@ -9,15 +9,19 @@ import (
 	"sync"
 	"time"
 
+	"agent-bots-pi/desktop/internal/auth"
 	"agent-bots-pi/desktop/internal/sidecar"
 )
 
 // Dependencies connects the shell loopback server to sidecar managers.
 type Dependencies struct {
-	DoctorFn   func() sidecar.DoctorResult
-	RefreshFn  func(ctx context.Context) sidecar.DoctorResult
-	Workbench  *sidecar.WorkbenchManager
-	AbpDaemon  *sidecar.AbpDaemonManager
+	Auth              *auth.Manager
+	DoctorFn          func() sidecar.DoctorResult
+	RefreshFn         func(ctx context.Context) sidecar.DoctorResult
+	Workbench         *sidecar.WorkbenchManager
+	WorkbenchStatusFn func() sidecar.WorkbenchStatus
+	WorkbenchEntryFn  func(ctx context.Context) (string, error)
+	AbpDaemon         *sidecar.AbpDaemonManager
 	DesktopLog *sidecar.LogBuffer
 	ProbeFn    func(ctx context.Context, engine, probe string, timeout int) (sidecar.ProbeResult, error)
 	RestartFn  func(ctx context.Context, target string) error
@@ -47,12 +51,22 @@ func Start(deps Dependencies) (*Server, error) {
 		url:  fmt.Sprintf("http://127.0.0.1:%d", ln.Addr().(*net.TCPAddr).Port),
 	}
 	mux := http.NewServeMux()
+	wrap := func(fn http.HandlerFunc) http.HandlerFunc {
+		if deps.Auth != nil {
+			return deps.Auth.WrapProtectedFunc(fn)
+		}
+		return fn
+	}
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/diagnostics", s.handleDiagnostics)
-	mux.HandleFunc("/api/shell/status", s.handleStatus)
-	mux.HandleFunc("/api/shell/doctor/refresh", s.handleDoctorRefresh)
-	mux.HandleFunc("/api/shell/probe", s.handleProbe)
-	mux.HandleFunc("/api/shell/restart", s.handleRestart)
+	if deps.Auth != nil {
+		mux.HandleFunc("/api/auth/bootstrap", deps.Auth.HandleBootstrap)
+	}
+	mux.HandleFunc("/api/shell/status", wrap(s.handleStatus))
+	mux.HandleFunc("/api/shell/workbench-entry", wrap(s.handleWorkbenchEntry))
+	mux.HandleFunc("/api/shell/doctor/refresh", wrap(s.handleDoctorRefresh))
+	mux.HandleFunc("/api/shell/probe", wrap(s.handleProbe))
+	mux.HandleFunc("/api/shell/restart", wrap(s.handleRestart))
 
 	s.http = &http.Server{
 		Handler:           mux,
@@ -93,15 +107,29 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+func (s *Server) currentWorkbenchStatus() sidecar.WorkbenchStatus {
+	if s.deps.WorkbenchStatusFn != nil {
+		return s.deps.WorkbenchStatusFn()
+	}
+	if s.deps.Workbench != nil {
+		return s.deps.Workbench.Status()
+	}
+	return sidecar.WorkbenchStatus{State: "stopped", Mode: "none"}
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	wb := s.deps.Workbench.Status()
+	wb := s.currentWorkbenchStatus()
 	abp := s.deps.AbpDaemon.Status()
 	doc := s.deps.DoctorFn()
 	uptimeMs := time.Since(s.deps.StartTime).Milliseconds()
+	wbCLI := wb.CLI
+	if wbCLI == "" {
+		wbCLI = "node src/mcp/server.ts"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":   s.deps.AppVersion,
 		"shellUrl":  s.url,
@@ -118,9 +146,34 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			"doctor":    "abp doctor --json",
 			"engines":   "abp engine list --json",
 			"daemon":    "abp daemon",
-			"workbench": "node src/mcp/server.ts",
+			"workbench": wbCLI,
 		},
 	})
+}
+
+func (s *Server) handleWorkbenchEntry(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if s.deps.WorkbenchEntryFn != nil {
+		entryURL, err := s.deps.WorkbenchEntryFn(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"ok":    false,
+				"error": err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": entryURL})
+		return
+	}
+	wb := s.currentWorkbenchStatus()
+	if wb.State == "running" && wb.URL != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": wb.URL})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": "/?stay=1"})
 }
 
 func (s *Server) handleDoctorRefresh(w http.ResponseWriter, r *http.Request) {
@@ -195,18 +248,18 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 const commonCSS = `
 :root {
   color-scheme: light;
-  --bg: #f6f7f9;
+  --bg: #f7f7f8;
   --card: #ffffff;
-  --border: #e3e6eb;
-  --text: #181c24;
-  --muted: #5d6675;
+  --border: #e8e8ea;
+  --text: #171717;
+  --muted: #6f6f76;
   --ok-bg: #e7f7f1;
   --ok-fg: #0f7657;
   --warn-bg: #fef4e3;
   --warn-fg: #a15c07;
   --bad-bg: #fdecec;
   --bad-fg: #b42318;
-  --accent: #315efb;
+  --accent: #24262b;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
@@ -225,7 +278,7 @@ header {
 .brand { display: flex; align-items: center; gap: 12px; }
 .logo {
   width: 36px; height: 36px; border-radius: 10px;
-  background: #181c24; color: #fff; font-weight: 700;
+  background: #24262b; color: #fff; font-weight: 700;
   display: grid; place-items: center; font-size: 16px;
 }
 h1 { margin: 0; font-size: 20px; font-weight: 650; }
@@ -504,6 +557,18 @@ async function load() {
   document.getElementById("desktopLog").textContent = ((data.logs && data.logs.desktop) || []).join("\n") || "暂无日志";
   document.getElementById("meta").textContent = "版本 " + (data.version || "-") + " · 已运行 " + (data.uptimeMs || 0) + "ms · exitCode=" + ((data.doctor && data.doctor.exitCode) ?? "-");
 }
+document.getElementById("openWb").onclick = async (e) => {
+  e.preventDefault();
+  try {
+    const resp = await fetch("/api/shell/workbench-entry", { method: "POST" });
+    const out = await resp.json();
+    if (resp.ok && out.url) {
+      location.href = out.url;
+      return;
+    }
+  } catch {}
+  location.href = "/?stay=1";
+};
 document.getElementById("btnRefresh").onclick = async () => {
   const btn = document.getElementById("btnRefresh");
   btn.disabled = true;

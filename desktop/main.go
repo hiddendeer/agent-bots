@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,18 +16,26 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"agent-bots-pi/desktop/internal/auth"
+	"agent-bots-pi/desktop/internal/controlplane"
 	"agent-bots-pi/desktop/internal/proc"
 	"agent-bots-pi/desktop/internal/shellserver"
 	"agent-bots-pi/desktop/internal/sidecar"
+	"agent-bots-pi/desktop/internal/taskstore"
 )
 
 const (
 	appName    = "PiWorkbenchDesktop"
-	appVersion = "0.1.0-mvp"
+	appVersion = "0.2.0-s1"
 )
 
 type cliOptions struct {
+	bindHost        string
 	port            int
+	backend         string
+	authMode        string
+	stateDir        string
+	nodeIdleTimeout time.Duration
 	projectRoot     string
 	abpBin          string
 	mode            string
@@ -39,6 +48,8 @@ type cliOptions struct {
 type metricsReport struct {
 	CapturedAt         string                `json:"capturedAt"`
 	Mode               string                `json:"mode"`
+	BackendMode        string                `json:"backendMode"`
+	AuthMode           string                `json:"authMode"`
 	CurrentURL         string                `json:"currentUrl"`
 	StartupToReadyMs   int64                 `json:"startupToReadyMs"`
 	StartupToNavMs     int64                 `json:"startupToNavMs"`
@@ -48,6 +59,8 @@ type metricsReport struct {
 	WorkbenchPort      int                   `json:"workbenchPort"`
 	AbpDaemonMode      string                `json:"abpDaemonMode"`
 	AbpDaemonPort      int                   `json:"abpDaemonPort"`
+	NodeProcessCount   int                   `json:"nodeProcessCount"`
+	RecoveredTaskCount int                   `json:"recoveredTaskCount"`
 	DoctorOK           bool                  `json:"doctorOk"`
 	DoctorExitCode     int                   `json:"doctorExitCode"`
 	ScreenshotPath     string                `json:"screenshotPath,omitempty"`
@@ -60,9 +73,22 @@ type metricsReport struct {
 }
 
 func parseFlags(args []string) cliOptions {
+	defaultBackend := strings.TrimSpace(os.Getenv("ABP_WORKBENCH_BACKEND"))
+	if defaultBackend == "" {
+		defaultBackend = string(controlplane.BackendGoHybrid)
+	}
+	defaultAuth := strings.TrimSpace(os.Getenv("ABP_AUTH_MODE"))
+	if defaultAuth == "" {
+		defaultAuth = string(auth.ModeStrict)
+	}
 	fs := flag.NewFlagSet(appName, flag.ContinueOnError)
 	opts := cliOptions{}
+	fs.StringVar(&opts.bindHost, "bind-host", "127.0.0.1", "HTTP bind host (compat requires loopback)")
 	fs.IntVar(&opts.port, "port", sidecar.DefaultWorkbenchPort, "agent-bots-pi workbench loopback port")
+	fs.StringVar(&opts.backend, "backend", defaultBackend, "backend mode: go-hybrid, go-only, or node")
+	fs.StringVar(&opts.authMode, "auth-mode", defaultAuth, "auth mode: strict or compat")
+	fs.StringVar(&opts.stateDir, "state-dir", sidecar.DefaultStateDir(), "durable state directory")
+	fs.DurationVar(&opts.nodeIdleTimeout, "node-idle-timeout", 5*time.Minute, "idle timeout before reaping lazy Node upstream")
 	fs.StringVar(&opts.projectRoot, "project-root", "", "path to agent-bots-pi repository root")
 	fs.StringVar(&opts.abpBin, "abp-bin", "", "optional path to abp executable")
 	fs.StringVar(&opts.mode, "mode", "workbench", "initial view: workbench or diagnostics")
@@ -84,9 +110,66 @@ func toMB(b uint64) float64 {
 	return float64(int(float64(b)/(1024*1024)*100)) / 100
 }
 
+func probeExternalGoDaemon(port int) (found bool, authMode string, backendMode string) {
+	client := &http.Client{Timeout: 600 * time.Millisecond}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+	if err != nil {
+		return false, "", ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, "", ""
+	}
+	var body struct {
+		OK          bool   `json:"ok"`
+		Service     string `json:"service"`
+		AuthMode    string `json:"authMode"`
+		BackendMode string `json:"backendMode"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&body) != nil {
+		return false, "", ""
+	}
+	if body.OK && body.Service == controlplane.ServiceIDGoDaemon {
+		return true, body.AuthMode, body.BackendMode
+	}
+	return false, "", ""
+}
+
+func bootstrapURL(baseURL string, authMgr *auth.Manager, targetPath string) string {
+	base := strings.TrimRight(baseURL, "/")
+	if authMgr == nil || authMgr.Mode() != auth.ModeStrict {
+		return base + targetPath
+	}
+	ticket := authMgr.IssueTicket(targetPath)
+	return fmt.Sprintf("%s/api/auth/bootstrap?ticket=%s", base, ticket)
+}
+
+func mainWindowOptions(initialURL string) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:           "Pi 协作工作台",
+		URL:             initialURL,
+		Width:           1360,
+		Height:          860,
+		MinWidth:        960,
+		MinHeight:       640,
+		StateKey:        "main",
+		AutoHideMenuBar: true,
+		BackgroundColor: "#f7f7f8",
+	}
+}
+
 func main() {
 	startTime := time.Now()
 	opts := parseFlags(os.Args[1:])
+
+	backendMode, err := controlplane.ParseBackendMode(opts.backend)
+	if err != nil {
+		log.Fatalf("backend mode: %v", err)
+	}
+	authMode, err := auth.ParseMode(opts.authMode)
+	if err != nil {
+		log.Fatalf("auth mode: %v", err)
+	}
 
 	mygo.App.SetName(appName)
 	mygo.App.SetVersion(appVersion)
@@ -104,7 +187,85 @@ func main() {
 		return
 	}
 
-	desktopLog.Append(fmt.Sprintf("starting %s v%s mode=%s port=%d pid=%d", appName, appVersion, opts.mode, opts.port, os.Getpid()))
+	// Probe external Go daemon BEFORE calling auth.New so we never overwrite its auth.json (BUG-S1-02).
+	reuseExternalGo := false
+	extAuthMode := ""
+	extBackendMode := ""
+	if backendMode != controlplane.BackendNode {
+		reuseExternalGo, extAuthMode, extBackendMode = probeExternalGoDaemon(opts.port)
+	}
+
+	explicitToken := strings.TrimSpace(os.Getenv("ABP_AUTH_TOKEN"))
+	if explicitToken == "" {
+		explicitToken = strings.TrimSpace(os.Getenv("MCP_AUTH_TOKEN"))
+	}
+
+	var (
+		authMgr      *auth.Manager
+		shellAuthMgr *auth.Manager
+		extToken     string
+	)
+	if reuseExternalGo {
+		// Keep external daemon's auth.json untouched; read its Bearer token read-only for ticket exchange.
+		if tok, _, _, readErr := auth.ReadTokenFile(opts.stateDir); readErr == nil {
+			extToken = tok
+		} else if explicitToken != "" {
+			extToken = explicitToken
+		} else {
+			desktopLog.Append("WARNING: reusing external go daemon but could not read auth.json: " + readErr.Error())
+		}
+		shellAuthMgr, err = auth.New(auth.Config{
+			Mode:     auth.ModeStrict,
+			BindHost: "127.0.0.1",
+			Port:     0,
+			StateDir: "", // pure in-memory: never touch external auth.json
+		})
+		if err != nil {
+			desktopLog.Append("ERROR: shell auth init failed: " + err.Error())
+			desktopLog.Close()
+			wbLog.Close()
+			abpLog.Close()
+			log.Fatalf("shell auth init: %v", err)
+		}
+	} else {
+		authMgr, err = auth.New(auth.Config{
+			Mode:     authMode,
+			BindHost: opts.bindHost,
+			Port:     opts.port,
+			Token:    explicitToken,
+			StateDir: opts.stateDir,
+		})
+		if err != nil {
+			desktopLog.Append("ERROR: auth init failed: " + err.Error())
+			desktopLog.Close()
+			wbLog.Close()
+			abpLog.Close()
+			log.Fatalf("auth init: %v", err)
+		}
+		shellAuthMgr = authMgr
+	}
+
+	store, err := taskstore.New(opts.stateDir)
+	if err != nil {
+		desktopLog.Append("ERROR: taskstore init failed: " + err.Error())
+		desktopLog.Close()
+		wbLog.Close()
+		abpLog.Close()
+		log.Fatalf("taskstore init: %v", err)
+	}
+	var recovery taskstore.RecoveryReport
+	if !reuseExternalGo {
+		var recErr error
+		recovery, recErr = store.RecoverOnStartup()
+		if recErr != nil {
+			desktopLog.Append("ERROR: task recovery failed: " + recErr.Error())
+		} else if len(recovery.RecoveredIDs) > 0 {
+			desktopLog.Append(fmt.Sprintf("recovered %d orphaned tasks to ABORTED", len(recovery.RecoveredIDs)))
+		}
+	}
+
+	desktopLog.Append(fmt.Sprintf("starting %s v%s mode=%s backend=%s auth=%s port=%d pid=%d reuseExtGo=%v",
+		appName, appVersion, opts.mode, backendMode, authMode, opts.port, os.Getpid(), reuseExternalGo))
 
 	var (
 		doctorMu     sync.RWMutex
@@ -114,9 +275,83 @@ func main() {
 		shellURLRef  atomic.Value
 		abpMgr       *sidecar.AbpDaemonManager
 		wbMgr        *sidecar.WorkbenchManager
+		cpSrv        *controlplane.Server
+		cpMu         sync.Mutex
 		mainWin      atomic.Pointer[mygo.Window]
 	)
 	shellURLRef.Store("")
+	wbBaseURLRef := &atomic.Value{}
+	wbBaseURLRef.Store(fmt.Sprintf("http://127.0.0.1:%d", opts.port))
+
+	resolveWorkbenchEntry := func(ctx context.Context) (string, error) {
+		if backendMode == controlplane.BackendNode {
+			s := wbMgr.Status()
+			if s.State == "running" {
+				return s.URL, nil
+			}
+			su, _ := shellURLRef.Load().(string)
+			return bootstrapURL(su, shellAuthMgr, "/"), nil
+		}
+		base, _ := wbBaseURLRef.Load().(string)
+		if reuseExternalGo {
+			if strings.EqualFold(extAuthMode, string(auth.ModeCompat)) {
+				return base + "/", nil
+			}
+			if extToken == "" {
+				if tok, _, _, rerr := auth.ReadTokenFile(opts.stateDir); rerr == nil {
+					extToken = tok
+				}
+			}
+			ticket, terr := auth.RequestBootstrapTicket(ctx, base, extToken, "/")
+			if terr != nil {
+				return "", fmt.Errorf("request bootstrap ticket from external daemon: %w", terr)
+			}
+			return fmt.Sprintf("%s/api/auth/bootstrap?ticket=%s", strings.TrimRight(base, "/"), ticket), nil
+		}
+		return bootstrapURL(base, authMgr, "/"), nil
+	}
+
+	resolveWorkbenchStatus := func() sidecar.WorkbenchStatus {
+		if backendMode == controlplane.BackendNode {
+			return wbMgr.Status()
+		}
+		base, _ := wbBaseURLRef.Load().(string)
+		if reuseExternalGo {
+			mode := "reused"
+			if extBackendMode != "" {
+				mode = "reused · " + extBackendMode
+			}
+			return sidecar.WorkbenchStatus{
+				State:   "running",
+				Mode:    mode,
+				Port:    opts.port,
+				URL:     base + "/",
+				CLI:     "abpd serve --backend " + extBackendMode,
+				LogFile: wbLog.Path(),
+				LogTail: wbLog.Tail(25),
+			}
+		}
+		cpMu.Lock()
+		srv := cpSrv
+		cpMu.Unlock()
+		state := "starting"
+		pid := 0
+		if srv != nil {
+			state = "running"
+			pid = os.Getpid()
+		}
+		return sidecar.WorkbenchStatus{
+			State:   state,
+			Mode:    string(backendMode),
+			Port:    opts.port,
+			URL:     base + "/",
+			PID:     pid,
+			Owned:   true,
+			CLI:     "abpd serve --backend " + string(backendMode),
+			LogFile: wbLog.Path(),
+			LogTail: wbLog.Tail(25),
+		}
+	}
 
 	writeState := func() {
 		shellURL, _ := shellURLRef.Load().(string)
@@ -124,16 +359,18 @@ func main() {
 			return
 		}
 		var abpHome, abpMode, wbMode string
-		var wbPort int
+		wbPort := opts.port
 		if abpMgr != nil {
 			s := abpMgr.Status()
 			abpHome = s.AbpHome
 			abpMode = s.Mode
 		}
-		if wbMgr != nil {
+		if backendMode == controlplane.BackendNode && wbMgr != nil {
 			s := wbMgr.Status()
 			wbPort = s.Port
 			wbMode = s.Mode
+		} else {
+			wbMode = string(backendMode)
 		}
 		_ = sidecar.WriteRuntimeState(sidecar.RuntimeStateFile{
 			ShellURL:      shellURL,
@@ -177,25 +414,34 @@ func main() {
 	)
 
 	shellSrv, err := shellserver.Start(shellserver.Dependencies{
-		DoctorFn:   getDoctor,
-		RefreshFn:  refreshDoctor,
-		Workbench:  wbMgr,
-		AbpDaemon:  abpMgr,
-		DesktopLog: desktopLog,
-		AppVersion: appVersion,
-		StartTime:  startTime,
+		Auth:              shellAuthMgr,
+		DoctorFn:          getDoctor,
+		RefreshFn:         refreshDoctor,
+		Workbench:         wbMgr,
+		WorkbenchStatusFn: resolveWorkbenchStatus,
+		WorkbenchEntryFn:  resolveWorkbenchEntry,
+		AbpDaemon:         abpMgr,
+		DesktopLog:        desktopLog,
+		AppVersion:        appVersion,
+		StartTime:         startTime,
 		ProbeFn: func(ctx context.Context, engine, probe string, timeout int) (sidecar.ProbeResult, error) {
-			return sidecar.RunReadonlyProbe(ctx, opts.abpBin, abpMgr.ActiveHome(), engine, probe, timeout)
+			return sidecar.RunReadonlyProbeStream(ctx, opts.abpBin, abpMgr.ActiveHome(), engine, probe, timeout, nil)
 		},
 		RestartFn: func(ctx context.Context, target string) error {
 			switch target {
 			case "abp":
 				return abpMgr.Restart(ctx)
 			case "workbench":
-				return wbMgr.Restart(ctx)
+				if backendMode == controlplane.BackendNode {
+					return wbMgr.Restart(ctx)
+				}
+				return nil
 			default:
 				_ = abpMgr.Restart(ctx)
-				return wbMgr.Restart(ctx)
+				if backendMode == controlplane.BackendNode {
+					return wbMgr.Restart(ctx)
+				}
+				return nil
 			}
 		},
 	})
@@ -230,61 +476,14 @@ func main() {
 	)
 	targetPrefix.Store("")
 
-	initialURL := shellSrv.URL() + "/"
+	initialURL := bootstrapURL(shellSrv.URL(), shellAuthMgr, "/")
 	if opts.mode == "diagnostics" {
-		initialURL = shellSrv.URL() + "/diagnostics"
+		initialURL = bootstrapURL(shellSrv.URL(), shellAuthMgr, "/diagnostics")
 	}
 
 	mygo.App.WhenReady(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "Pi 协作工作台",
-			URL:             initialURL,
-			Width:           1360,
-			Height:          860,
-			MinWidth:        960,
-			MinHeight:       640,
-			StateKey:        "main",
-			BackgroundColor: "#f6f7f9",
-		})
+		win := mygo.NewWindow(mainWindowOptions(initialURL))
 		mainWin.Store(win)
-
-		menu := mygo.NewMenu([]*mygo.MenuItem{
-			{
-				Label: "工作台",
-				Submenu: []*mygo.MenuItem{
-					{
-						Label:       "打开工作台首页",
-						Accelerator: "CmdOrCtrl+1",
-						Click: func(*mygo.MenuItem, *mygo.Window) {
-							s := wbMgr.Status()
-							if s.State == "running" {
-								_ = win.Page().LoadURL(s.URL)
-							} else {
-								_ = win.Page().LoadURL(shellSrv.URL() + "/")
-							}
-						},
-					},
-					{
-						Label:       "诊断与 CLI 状态",
-						Accelerator: "CmdOrCtrl+2",
-						Click: func(*mygo.MenuItem, *mygo.Window) {
-							_ = win.Page().LoadURL(shellSrv.URL() + "/diagnostics")
-						},
-					},
-					{Type: mygo.MenuItemSeparator},
-					{Label: "退出", Role: mygo.RoleQuit},
-				},
-			},
-			{
-				Label: "视图",
-				Submenu: []*mygo.MenuItem{
-					{Label: "刷新", Role: mygo.RoleReload},
-					{Label: "强制刷新", Role: mygo.RoleForceReload},
-					{Label: "开发者工具", Role: mygo.RoleToggleDevTools},
-				},
-			},
-		})
-		win.SetMenu(menu)
 
 		win.OnReadyToShow(func() {
 			ms := time.Since(startTime).Milliseconds()
@@ -300,7 +499,7 @@ func main() {
 		})
 		page.OnRenderProcessGone(func(reason string) {
 			desktopLog.Append("ERROR: WebView2 render process gone: " + reason)
-			_ = page.LoadURL(shellSrv.URL() + "/diagnostics")
+			_ = page.LoadURL(bootstrapURL(shellSrv.URL(), shellAuthMgr, "/diagnostics"))
 		})
 		page.OnDidFinishLoad(func() {
 			cur := page.URL()
@@ -350,6 +549,8 @@ func main() {
 						totalPriv := shellMem.PrivateBytes + wvTree.TotalPrivateBytes
 
 						var abpMem, wbMem *proc.MemorySample
+						nodeCount := 0
+						wbModeLabel := string(backendMode)
 						if pid := abpMgr.PID(); pid > 0 {
 							if s, err := proc.SampleProcessMemory(pid); err == nil {
 								s.Name = "abp.exe"
@@ -358,29 +559,53 @@ func main() {
 								totalPriv += s.PrivateBytes
 							}
 						}
-						if pid := wbMgr.PID(); pid > 0 {
-							if s, err := proc.SampleProcessMemory(pid); err == nil {
-								s.Name = "node.exe"
-								wbMem = &s
-								totalWS += s.WorkingSetBytes
-								totalPriv += s.PrivateBytes
+						if backendMode == controlplane.BackendNode {
+							wbStatus := wbMgr.Status()
+							wbModeLabel = wbStatus.Mode
+							if pid := wbMgr.PID(); pid > 0 {
+								nodeCount = 1
+								if s, err := proc.SampleProcessMemory(pid); err == nil {
+									s.Name = "node.exe"
+									wbMem = &s
+									totalWS += s.WorkingSetBytes
+									totalPriv += s.PrivateBytes
+								}
+							}
+						} else {
+							cpMu.Lock()
+							srv := cpSrv
+							cpMu.Unlock()
+							if srv != nil && srv.NodeProxy() != nil {
+								st := srv.NodeProxy().Status()
+								if st.PID > 0 {
+									nodeCount = 1
+									if s, err := proc.SampleProcessMemory(st.PID); err == nil {
+										s.Name = "node.exe"
+										wbMem = &s
+										totalWS += s.WorkingSetBytes
+										totalPriv += s.PrivateBytes
+									}
+								}
 							}
 						}
 						abpStatus := abpMgr.Status()
-						wbStatus := wbMgr.Status()
 						doc := getDoctor()
 						rep := metricsReport{
 							CapturedAt:         time.Now().UTC().Format(time.RFC3339),
 							Mode:               opts.mode,
+							BackendMode:        string(backendMode),
+							AuthMode:           string(authMode),
 							CurrentURL:         page.URL(),
 							StartupToReadyMs:   readyMs.Load(),
 							StartupToNavMs:     navMs.Load(),
 							StartupToLoadedMs:  loadedMs.Load(),
 							StartupToCaptureMs: captureMs,
-							WorkbenchMode:      wbStatus.Mode,
-							WorkbenchPort:      wbStatus.Port,
+							WorkbenchMode:      wbModeLabel,
+							WorkbenchPort:      opts.port,
 							AbpDaemonMode:      abpStatus.Mode,
 							AbpDaemonPort:      abpStatus.Port,
+							NodeProcessCount:   nodeCount,
+							RecoveredTaskCount: len(recovery.RecoveredIDs),
 							DoctorOK:           doc.OK,
 							DoctorExitCode:     doc.ExitCode,
 							ScreenshotPath:     shotPath,
@@ -420,36 +645,92 @@ func main() {
 					desktopLog.Append("abp daemon start warning: " + err.Error())
 				}
 				writeState()
+			}()
+
+			if backendMode == controlplane.BackendNode {
 				if err := wbMgr.Start(ctx); err != nil {
 					desktopLog.Append("workbench start warning: " + err.Error())
 				}
 				writeState()
-			}()
+				if opts.mode == "diagnostics" {
+					targetPrefix.Store(shellSrv.URL() + "/diagnostics")
+					navMs.Store(time.Since(startTime).Milliseconds())
+					wg.Wait()
+					return
+				}
+				wg.Wait()
+				wbStatus := wbMgr.Status()
+				if wbStatus.State == "running" {
+					targetPrefix.Store(wbStatus.URL)
+					navMs.Store(time.Since(startTime).Milliseconds())
+					desktopLog.Append("navigating to node workbench: " + wbStatus.URL)
+					_ = page.LoadURL(wbStatus.URL)
+				}
+				return
+			}
+
+			// S1 Go controlplane (go-hybrid or go-only): zero Node startup at launch!
+			if reuseExternalGo {
+				desktopLog.Append(fmt.Sprintf("reused external go daemon on port %d auth=%s backend=%s", opts.port, extAuthMode, extBackendMode))
+			} else {
+				srv, startErr := controlplane.Start(controlplane.Config{
+					BindHost:        opts.bindHost,
+					Port:            opts.port,
+					BackendMode:     backendMode,
+					ProjectRoot:     sidecar.DiscoverProjectRoot(opts.projectRoot),
+					AbpOverride:     opts.abpBin,
+					ShellURL:        shellSrv.URL(),
+					NodeIdleTimeout: opts.nodeIdleTimeout,
+					Auth:            authMgr,
+					TaskStore:       store,
+					AbpDaemon:       abpMgr,
+					Logs:            wbLog,
+					Recovery:        recovery,
+				})
+				if startErr != nil {
+					desktopLog.Append("ERROR: start go controlplane: " + startErr.Error())
+					wg.Wait()
+					return
+				}
+				cpMu.Lock()
+				cpSrv = srv
+				cpMu.Unlock()
+				wbBaseURLRef.Store(srv.URL())
+				desktopLog.Append(fmt.Sprintf("go controlplane started at %s mode=%s auth=%s", srv.URL(), backendMode, authMode))
+			}
+			writeState()
 
 			if opts.mode == "diagnostics" {
-				target := shellSrv.URL() + "/diagnostics"
-				targetPrefix.Store(target)
+				targetPrefix.Store(shellSrv.URL() + "/diagnostics")
 				navMs.Store(time.Since(startTime).Milliseconds())
-				_ = page.LoadURL(target)
 				wg.Wait()
 				return
 			}
 
-			wg.Wait()
-			wbStatus := wbMgr.Status()
-			if wbStatus.State == "running" {
-				targetPrefix.Store(wbStatus.URL)
-				navMs.Store(time.Since(startTime).Milliseconds())
-				desktopLog.Append("navigating to workbench: " + wbStatus.URL)
-				_ = page.LoadURL(wbStatus.URL)
-			} else {
-				desktopLog.Append("workbench not ready; staying on recovery page state=" + wbStatus.State)
+			base, _ := wbBaseURLRef.Load().(string)
+			entryURL, entryErr := resolveWorkbenchEntry(ctx)
+			if entryErr != nil {
+				desktopLog.Append("ERROR: resolve workbench entry: " + entryErr.Error())
+				wg.Wait()
+				return
 			}
+			targetPrefix.Store(base + "/")
+			navMs.Store(time.Since(startTime).Milliseconds())
+			desktopLog.Append("navigating to go controlplane workbench: " + base + "/")
+			_ = page.LoadURL(entryURL)
+			wg.Wait()
 		}()
 	})
 
 	mygo.App.OnQuit(func() {
 		desktopLog.Append("shutting down desktop shell")
+		cpMu.Lock()
+		srv := cpSrv
+		cpSrv = nil
+		cpMu.Unlock()
+		if srv != nil {
+			srv.Close()
+		}
 		wbMgr.Stop()
 		abpMgr.Stop()
 		shellSrv.Close()

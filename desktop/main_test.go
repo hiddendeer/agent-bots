@@ -19,8 +19,24 @@ func TestParseFlagsDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("expected negative delay clamped to 0, got %d", opts.screenshotDelay)
 	}
 
-	opts = parseFlags([]string{"--mode", "diagnostics", "--auto-exit"})
-	if opts.mode != "diagnostics" || !opts.autoExit {
-		t.Fatalf("expected diagnostics+autoExit, got mode=%q autoExit=%v", opts.mode, opts.autoExit)
+	opts = parseFlags([]string{"--mode", "diagnostics", "--auto-exit", "--backend", "go-only", "--auth-mode", "compat"})
+	if opts.mode != "diagnostics" || !opts.autoExit || opts.backend != "go-only" || opts.authMode != "compat" {
+		t.Fatalf("unexpected parsed flags: %+v", opts)
+	}
+}
+
+func TestMainWindowOptionsHidesNativeMenuBar(t *testing.T) {
+	opts := mainWindowOptions("http://127.0.0.1:8787/")
+	if !opts.AutoHideMenuBar {
+		t.Fatalf("expected AutoHideMenuBar=true")
+	}
+	if opts.BackgroundColor != "#f7f7f8" {
+		t.Fatalf("expected BackgroundColor=#f7f7f8, got %q", opts.BackgroundColor)
+	}
+	if opts.Width != 1360 || opts.Height != 860 {
+		t.Fatalf("expected 1360x860, got %dx%d", opts.Width, opts.Height)
+	}
+	if opts.URL != "http://127.0.0.1:8787/" {
+		t.Fatalf("unexpected URL: %q", opts.URL)
 	}
 }
