@@ -71,6 +71,14 @@ import {
   subscribeTelemetryEvents,
 } from "../telemetry/index.ts";
 import {
+  AbpValidationError,
+  getAbpRuntimeStatus,
+  getAbpTaskStatus,
+  runAbpDoctor,
+  runAbpEngineList,
+  runAbpReadonlyProbe,
+} from "./abp-bridge.ts";
+import {
   abortBlackboardTask,
   approveBlackboardTask,
   deleteBlackboardTask,
@@ -1252,6 +1260,61 @@ async function handleApiRequest(
       }
       return true;
     }
+  }
+
+  // ===== CLI-first abp 桥接 API（增量扩展，零破坏既有契约）=====
+  if (pathname === "/api/abp/doctor" && method === "GET") {
+    const payload = await runAbpDoctor();
+    writeJson(res, payload.doctor ? 200 : 503, payload);
+    return true;
+  }
+
+  if (pathname === "/api/abp/engines" && method === "GET") {
+    const payload = await runAbpEngineList();
+    writeJson(res, payload.result ? 200 : 503, payload);
+    return true;
+  }
+
+  if (pathname === "/api/abp/runtime" && method === "GET") {
+    const cfg = loadConfig();
+    const displayHost = cfg.mcpHost === "0.0.0.0" ? "127.0.0.1" : cfg.mcpHost;
+    const payload = await getAbpRuntimeStatus({
+      host: cfg.mcpHost,
+      port: cfg.mcpPort,
+      url: `http://${displayHost}:${cfg.mcpPort}/`,
+    });
+    writeJson(res, 200, payload);
+    return true;
+  }
+
+  if (pathname === "/api/abp/probe" && method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const payload = await runAbpReadonlyProbe({
+        engine: body.engine,
+        probe: body.probe,
+        timeout: body.timeout,
+      });
+      writeJson(res, 200, payload);
+    } catch (err) {
+      writeJson(res, err instanceof AbpValidationError ? 400 : 500, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return true;
+  }
+
+  const abpTaskMatch = pathname.match(/^\/api\/abp\/tasks\/([a-zA-Z0-9_-]+)$/);
+  if (abpTaskMatch && method === "GET") {
+    try {
+      const payload = await getAbpTaskStatus(abpTaskMatch[1]);
+      writeJson(res, payload.ok ? 200 : payload.exitCode === 10 ? 503 : 404, payload);
+    } catch (err) {
+      writeJson(res, err instanceof AbpValidationError ? 400 : 500, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return true;
   }
 
   writeJson(res, 404, { error: "API route not found" });
