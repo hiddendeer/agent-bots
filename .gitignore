@@ -24,3 +24,4 @@ web/dist/
 *.out
 spikes/acp-cli/abp
 desktop/pi-workbench-desktop
+desktop/abpd
