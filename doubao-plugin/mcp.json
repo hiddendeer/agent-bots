@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rdBlackboard": {
+      "type": "streamable-http",
+      "url": "https://your-mcp-domain.example.com/mcp"
+    }
+  }
+}

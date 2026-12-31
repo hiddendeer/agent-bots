@@ -1,0 +1,37 @@
+{
+  "name": "agent-bots-pi",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "LangGraph Blackboard + Contract-Net Orchestrator powered by Pi Coding Agent SDK with Streamable HTTP MCP Server",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "dev": "node web/node_modules/vite/bin/vite.js --config web/vite.config.ts web/ui",
+    "build:web": "bun run --cwd web build",
+    "start": "node src/index.ts",
+    "workbench": "node src/mcp/server.ts",
+    "mcp": "node src/mcp/server.ts",
+    "smoke:mcp": "node scripts/smoke-mcp.ts",
+    "feishu": "node src/feishu/bot.ts",
+    "demo:prd": "node src/index.ts --mode prd-review",
+    "demo:pipeline": "node src/index.ts --mode rd-pipeline",
+    "demo:review": "node src/index.ts --mode review",
+    "demo:code": "node src/index.ts --mode code-and-verify",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@langchain/langgraph": "1.8.2",
+    "@larksuiteoapi/node-sdk": "1.78.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "dotenv": "16.5.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@doubao-dev/cli": "1.0.10",
+    "@types/node": "22.19.19",
+    "typescript": "5.9.3"
+  }
+}

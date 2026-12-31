@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "rd-blackboard-pi",
+  "version": "0.1.0",
+  "description": "基于 LangGraph 黑板与 Pi Agent 的研发协同 MCP 插件（支持 PRD 评审、研发任务拆解、QA 测试用例与只读代码审查）",
+  "author": {
+    "name": "果下科技研发效能"
+  },
+  "extensions": {
+    "com.doubao": {
+      "displayName": {
+        "zh": "研发黑板协同引擎"
+      },
+      "displayDescription": {
+        "zh": "连接自建 LangGraph + Pi Agent 研发黑板，一键完成 PRD 评审与功能清单拆解、研发排期拆解、QA 7 列测试用例生成与只读代码审查。"
+      },
+      "icon": "./com.doubao/assets/plugin-icon.png",
+      "mcpServers": {
+        "rdBlackboard": {
+          "displayName": {
+            "zh": "研发黑板 MCP 服务"
+          }
+        }
+      }
+    }
+  }
+}
