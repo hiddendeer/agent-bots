@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -290,15 +291,22 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return JSON.parse(raw) as Record<string, unknown>;
 }
 
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
 function isAuthorized(req: IncomingMessage, expectedToken: string | undefined): boolean {
   if (!expectedToken) return true;
   const auth = req.headers.authorization;
-  if (auth && auth.startsWith("Bearer ") && auth.slice(7).trim() === expectedToken) {
+  if (auth && auth.startsWith("Bearer ") && constantTimeEquals(auth.slice(7).trim(), expectedToken)) {
     return true;
   }
   const apiKeyHeader = req.headers["x-api-key"];
   const apiKey = Array.isArray(apiKeyHeader) ? apiKeyHeader[0] : apiKeyHeader;
-  return Boolean(apiKey && apiKey.trim() === expectedToken);
+  return Boolean(apiKey && constantTimeEquals(apiKey.trim(), expectedToken));
 }
 
 function parseBackendInput(val: unknown): BotBackendConfig | undefined {
@@ -448,6 +456,12 @@ async function handleApiRequest(
   method: string,
 ): Promise<boolean> {
   if (!pathname.startsWith("/api/")) return false;
+
+  const authCfg = loadConfig();
+  if (authCfg.mcpAuthToken && !isAuthorized(req, authCfg.mcpAuthToken)) {
+    writeJson(res, 401, { error: "Unauthorized", code: "AUTH_REQUIRED" });
+    return true;
+  }
 
   if (pathname === "/api/overview" && method === "GET") {
     writeJson(res, 200, buildOverview());
