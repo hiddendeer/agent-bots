@@ -1,8 +1,19 @@
+# Dependencies
 node_modules/
+web/node_modules/
+
+# Build outputs
 dist/
+web/dist/
+
+# Environment & secrets
 .env
 .env.*
 !.env.example
+
+# Runtime & snapshots
 .runtime/
 .alma-snapshots/
+
+# Logs
 *.log
