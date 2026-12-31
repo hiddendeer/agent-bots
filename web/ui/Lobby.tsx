@@ -222,7 +222,10 @@ export function Lobby({
                                 mode: m.taskDraft?.mode || m.suggestedMode,
                                 requiredTags:
                                   m.taskDraft?.requiredTags || m.proposedTags,
-                                link: path + "/link-task",
+                                sourceLobby: {
+                                  topicId: topic.id,
+                                  messageId: m.id,
+                                },
                               })
                             }
                           >

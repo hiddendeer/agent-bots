@@ -8,7 +8,7 @@ import type { MarketplaceSnapshot } from "../../src/marketplace/types";
 export type Task = McpTaskRecord;
 export type Bot = BotProfile;
 export type Draft = Partial<NonNullable<LobbyMessage["taskDraft"]>> & {
-  link?: string;
+  sourceLobby?: { topicId: string; messageId: string };
 };
 export const modes = {
   "team-collab": "智能组队",

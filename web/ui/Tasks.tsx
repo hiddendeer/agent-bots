@@ -294,100 +294,91 @@ export function Create({
   run: Run;
   busy: boolean;
 }) {
-  const [created, set] = useState("");
+  // 同一弹窗的网络重试复用键，重新打开手动建单时生成新键。
+  const [idempotencyKey] = useState(() =>
+    draft.sourceLobby
+      ? `lobby:${draft.sourceLobby.topicId}:${draft.sourceLobby.messageId}`
+      : crypto.getRandomValues(new Uint32Array(4)).join("-"),
+  );
   const [mode, choose] = useState<string>(draft.mode || "team-collab");
   async function save(f: FormData) {
-    let id = created;
-    if (!id) {
-      const result = await api<{ task: Task }>("tasks", {
-        title: field(f, "title"),
-        mode,
-        requirement: field(f, "requirement"),
-        requiredTags: field(f, "tags"),
-        maxMembers: Number(f.get("members")),
-        maxRounds: Number(f.get("rounds")),
-        cwd: field(f, "cwd"),
-        requireReview: f.has("review"),
-        acceptanceCriteria: field(f, "criteria").split(/\r?\n/).filter(Boolean),
-      });
-      id = result.task.taskId;
-      set(id);
-    }
-    if (draft.link) await api(draft.link, { taskId: id });
+    const result = await api<{ task: Task }>("tasks", {
+      idempotencyKey,
+      sourceLobby: draft.sourceLobby,
+      title: field(f, "title"),
+      mode,
+      requirement: field(f, "requirement"),
+      requiredTags: field(f, "tags"),
+      maxMembers: Number(f.get("members")),
+      maxRounds: Number(f.get("rounds")),
+      cwd: field(f, "cwd"),
+      requireReview: f.has("review"),
+      acceptanceCriteria: field(f, "criteria").split(/\r?\n/).filter(Boolean),
+    });
     close();
-    open(id);
+    open(result.task.taskId);
   }
   return (
-    <Modal title={created ? "任务已创建" : "新建任务"} close={close}>
-      <Form
-        busy={busy}
-        save={(f) => run(() => save(f))}
-        submit={created ? "重试关联" : "创建任务"}
-      >
-        {created ? (
-          <p>任务 {created} 已创建，等待关联原讨论。重试只会关联已有任务。</p>
-        ) : (
-          <>
+    <Modal title="新建任务" close={close}>
+      <Form busy={busy} save={(f) => run(() => save(f))} submit="创建任务">
+        <Field
+          name="title"
+          label="任务名称"
+          value={draft.title}
+          placeholder="给任务起个名字"
+        />
+        <label>
+          任务类型
+          <select value={mode} onChange={(e) => choose(e.target.value)}>
+            {Object.entries(modes).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Field
+          name="requirement"
+          label="任务需求 *"
+          area={5}
+          required
+          value={draft.requirement}
+          placeholder="描述目标、背景与预期交付物"
+        />
+        <Field
+          name="criteria"
+          label="验收标准"
+          area={2}
+          value={draft.acceptanceCriteria?.join("\n")}
+          placeholder="每行一条"
+        />
+        <details open={!!draft.requiredTags?.length}>
+          <summary>高级设置</summary>
+          <Field
+            name="tags"
+            label="能力标签"
+            value={draft.requiredTags?.join(", ")}
+          />
+          <div className="grid grid-cols-2 gap-3">
             <Field
-              name="title"
-              label="任务名称"
-              value={draft.title}
-              placeholder="给任务起个名字"
-            />
-            <label>
-              任务类型
-              <select value={mode} onChange={(e) => choose(e.target.value)}>
-                {Object.entries(modes).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <Field
-              name="requirement"
-              label="任务需求 *"
-              area={5}
-              required
-              value={draft.requirement}
-              placeholder="描述目标、背景与预期交付物"
+              name="members"
+              label="最大成员数"
+              type="number"
+              value={draft.maxMembers || 4}
             />
             <Field
-              name="criteria"
-              label="验收标准"
-              area={2}
-              value={draft.acceptanceCriteria?.join("\n")}
-              placeholder="每行一条"
+              name="rounds"
+              label="最大轮次"
+              type="number"
+              value={draft.maxRounds || 6}
             />
-            <details open={!!draft.requiredTags?.length}>
-              <summary>高级设置</summary>
-              <Field
-                name="tags"
-                label="能力标签"
-                value={draft.requiredTags?.join(", ")}
-              />
-              <div className="grid grid-cols-2 gap-3">
-                <Field
-                  name="members"
-                  label="最大成员数"
-                  type="number"
-                  value={draft.maxMembers || 4}
-                />
-                <Field
-                  name="rounds"
-                  label="最大轮次"
-                  type="number"
-                  value={draft.maxRounds || 6}
-                />
-              </div>
-              <Field name="cwd" label="工作目录" />
-            </details>
-            <label>
-              <input type="checkbox" name="review" defaultChecked />{" "}
-              交付前需要人工验收
-            </label>
-          </>
-        )}
+          </div>
+          <Field name="cwd" label="工作目录" />
+        </details>
+        <label>
+          <input type="checkbox" name="review" defaultChecked />{" "}
+          交付前需要人工验收
+        </label>
       </Form>
     </Modal>
   );
