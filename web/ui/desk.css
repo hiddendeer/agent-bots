@@ -6,29 +6,33 @@
   height:100dvh; background:var(--canvas); color:var(--ink); overflow:hidden;
   color-scheme:light; font-size:14px; line-height:1.65;
 }
+.desk.subview {grid-template-columns:248px minmax(0,1fr)}
 .d-center {background:var(--paper)}
-.desk :is(strong,b,h1,h4) {color:var(--ink);font-weight:600}
-.desk small,.desk h4 {font-size:12px;color:var(--muted)}
-.desk svg {width:16px;height:16px;flex:none}
-.desk :is(button,a,summary,label,.d-row,.d-tools,.d-top,.d-speaker,.d-actions,h4) {
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad) :is(strong,b,h1,h4) {color:var(--ink);font-weight:600}
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad) :is(small,h4) {font-size:12px;color:var(--muted)}
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad,.d-subtop) svg {width:16px;height:16px;flex:none}
+.d-top,
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad) :is(button,a,summary,label,.d-row,.d-tools,.d-speaker,.d-actions,h4),
+.d-subtop button {
   display:flex;align-items:center;gap:9px;min-width:0
 }
-.desk button {text-align:left;border-radius:8px;color:inherit}
-.desk :is(button,a,summary):hover:not(:disabled) {background:var(--hover);color:var(--ink)}
-.desk .on {background:var(--hover);color:var(--accent)}
-.desk :is(input,textarea,select) {color:inherit;background:transparent;border:0;min-width:0;font:inherit;outline-offset:2px}
-.desk option {background:var(--paper);color:var(--ink)}
-.desk :is(input,textarea):focus {outline:none}
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad,.d-subtop) button {text-align:left;border-radius:8px;color:inherit}
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad,.d-subtop) :is(button,a,summary):hover:not(:disabled) {background:var(--hover);color:var(--ink)}
+.desk .on {background:var(--hover);color:var(--accent);font-weight:500}
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad) :is(input,textarea,select) {color:inherit;background:transparent;border:0;min-width:0;font:inherit;outline-offset:2px}
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad) option {background:var(--paper);color:var(--ink)}
+:is(.d-left,.d-right,.d-top,.d-feed,.d-pad) :is(input,textarea):focus {outline:none}
 .desk :is(.d-box,.d-search):focus-within {border-color:var(--muted)}
 .desk :is(.d-scroll,.d-pick,.d-bot) span:not(.d-face),.d-top strong {
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 }
 .d-left,.d-right,.d-center {min-width:0;min-height:0;display:flex;flex-direction:column}
 .d-left {background:var(--rail);border-right:1px solid var(--line);padding:0 13px}
-.d-top button {padding:6px;flex:none;font-size:13px}
-.desk i,.d-top strong+.d-link,.d-row small,.d-bot small,.desk h4 small {margin-left:auto}
+.d-top button,.d-subtop button {padding:6px;flex:none;font-size:13px}
+:is(.d-left,.d-right) i,.d-top strong+.d-link,.d-row small,.d-bot small,.d-right h4 small {margin-left:auto}
 .d-search {margin-top:16px;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:7px 10px;color:var(--muted);font-size:13px}
 .d-search input {width:0;flex:1}
+.d-search .d-clear {padding:2px;border-radius:6px;color:var(--muted);flex:none}
 .desk .d-primary,.desk .d-send {background:var(--accent);color:#ffffff;justify-content:center}
 .desk .d-primary svg,.desk .d-send svg {color:currentColor}
 .d-left .d-new {margin:8px 0 0;padding:8px 10px;font-size:13px}
@@ -38,7 +42,7 @@
 .d-scroll button,.d-scroll a {width:100%;padding:8px 10px;font-size:13px;border-radius:8px}
 .d-scroll h4 {padding:20px 10px 6px;font-weight:400;color:var(--muted)}
 .d-scroll>small {padding:0 10px}
-.desk i {color:var(--muted);font-style:normal;font-size:12px}
+:is(.d-left,.d-right) i {color:var(--muted);font-style:normal;font-size:12px}
 .desk .d-cli {white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;background:var(--rail);margin:14px 0;border-radius:10px}
 .d-pad>.d-inner>small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .d-search small,.d-speaker small,.d-user small,.d-bot small {color:var(--weak)}
@@ -62,6 +66,14 @@
 .desk .d-link {color:var(--muted);font-size:13px}
 .d-feed {flex:1;padding:14px 0;overflow-wrap:anywhere}
 .d-inner {width:min(calc(100% - 56px),760px);margin:auto}
+.d-subview {flex:1;min-height:0;overflow:auto;padding:22px 28px 36px;background:var(--paper);scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.d-subview .heading {margin-bottom:18px}
+.d-subview .heading h1 {font-size:20px;letter-spacing:-0.4px}
+.d-subview-lobby {display:flex;flex-direction:column;overflow:hidden;padding:20px 28px 22px}
+.d-subview-lobby .heading,.d-subview-lobby > :is(.warning,p[role="status"]) {flex:none}
+.d-subview-lobby .heading {margin-bottom:14px}
+.d-subview-lobby .chat {flex:1;min-height:0;height:auto}
+.d-subtop {display:none;flex:none;align-items:center;gap:10px;height:48px;margin:-14px -14px 12px;padding:0 12px;border-bottom:1px solid var(--line);font-size:15px}
 .d-user {display:flex;flex-direction:column;align-items:end;margin:0 0 14px}
 .d-user>div:first-of-type {background:var(--rail);padding:11px 16px;border-radius:16px 4px 16px 16px;max-width:70%;max-height:180px;overflow:auto;white-space:pre-wrap;margin-top:6px}
 .d-speaker {margin-bottom:9px}
@@ -83,6 +95,7 @@
 .d-log p {font-size:12px;margin-top:2px}
 .d-reply {white-space:normal;overflow-wrap:anywhere;margin:0}
 .desk .d-reply .md {margin:4px 0}
+.d-feed .md a {display:inline}
 .desk .d-response > .d-reply {padding:6px 0 6px 24px}
 .desk .d-response > .d-card:not(.decision) {
   position:relative;background:transparent;border:0;border-radius:0;box-shadow:none;padding:8px 0 8px 24px;
@@ -157,7 +170,7 @@
 .d-pad .d-inner>small {display:block;text-align:center;margin-top:8px;font-size:12px}
 .d-pad .d-inner>button,.d-pad p {font-size:12px;padding:4px 8px;color:var(--muted);overflow-wrap:anywhere}
 .d-box {box-shadow:0 4px 21px #1717170a;padding:13px 14px;border-color:var(--line);border-radius:18px}
-.desk textarea {resize:vertical;display:block;width:100%;height:46px;max-height:20vh}
+:is(.d-feed,.d-pad) textarea {resize:vertical;display:block;width:100%;height:46px;max-height:20vh}
 .decision textarea {margin-top:8px;padding:6px;background:var(--rail);border-radius:8px}
 .d-tools select {max-width:98px;cursor:pointer;padding:4px 0}
 .d-tools label {cursor:pointer;padding:5px;position:relative;gap:0}
@@ -191,12 +204,12 @@
 .compact li {white-space:normal;overflow-wrap:anywhere;min-width:0}
 .compact.folded ul,.compact.folded .doctor-title small {display:none}
 .compact .doctor-error {white-space:normal;overflow-wrap:anywhere;flex-basis:100%;color:var(--ink)}
-.desk dialog button {display:inline-flex}
 .desk .d-diag-summary {display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:var(--muted);padding-bottom:10px;border-bottom:1px solid var(--line)}
 .desk dialog .doctor {flex-wrap:wrap;gap:12px;margin:12px 0 16px}
+.desk dialog .icon {justify-content:center;color:var(--muted);text-align:center}
 .desk dialog .doctor-title {border-right:0;padding-right:0}
 .desk dialog .doctor ul {grid-template-columns:repeat(3,minmax(0,1fr));flex-basis:100%}
-.desk .d-meta {color:var(--weak);font-size:11px;font-weight:400;opacity:.72}
+.d-feed .d-meta,.d-reply .d-meta {color:var(--weak);font-size:11px;font-weight:400;opacity:.72}
 @media(max-width:1100px){
   .desk {grid-template-columns:248px minmax(0,1fr)}
   .desk .d-info {display:flex}
@@ -205,12 +218,14 @@
   .desk.right .d-cover {display:block;position:fixed;inset:0;z-index:3;background:#17171740;border-radius:0}
 }
 @media(max-width:800px){
-  .desk {grid-template-columns:minmax(0,1fr)}
+  .desk,.desk.subview {grid-template-columns:minmax(0,1fr)}
   .d-left {display:none}
   .desk.left .d-left {display:flex;position:fixed;inset:0 auto 0 0;width:min(310px,88vw);z-index:4;background:var(--rail)}
-  .desk .d-menu {display:flex}
+  .desk .d-menu,.d-subtop {display:flex}
   .desk.left .d-cover {display:block;position:fixed;inset:0;z-index:3;background:#17171740;border-radius:0}
   .d-top {padding:0 12px}
+  .d-subview {padding:14px 14px 24px}
+  .d-subview-lobby {padding:14px}
   .d-response {margin-left:0}
   .d-inner {width:94%}
   .d-tools select {max-width:72px}

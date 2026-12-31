@@ -9,9 +9,6 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": backend,
-      "/legacy": backend,
-      "/app.js": backend,
-      "/app.css": backend,
     },
   },
   build: {

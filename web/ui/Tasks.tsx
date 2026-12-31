@@ -154,7 +154,7 @@ export function Board({
         </Action>
       </div>
       <div className="metrics">
-        {metrics.map(([name, Icon, color], i) => (
+        {metrics.map(([name, Icon, color]) => (
           <button
             key={name}
             onClick={() => choose(group === name ? "全部任务" : name)}
@@ -165,14 +165,6 @@ export function Board({
               {name}
             </span>
             <b>{data.tasks.filter((t) => match(t, name)).length}</b>
-            <svg viewBox="0 0 140 74" aria-hidden="true">
-              {Array.from({ length: 13 }, (_, k) => (
-                <path
-                  key={k}
-                  d={`M0 ${70 + k} Q36 ${60 - k * 4} 69 ${46 + i * 5 + k * 1.6} T148 ${3 + k * 3 + i * 2}`}
-                />
-              ))}
-            </svg>
           </button>
         ))}
       </div>
