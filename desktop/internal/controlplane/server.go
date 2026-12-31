@@ -580,26 +580,13 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request, path string
 	var rel, contentType string
 	switch path {
 	case "/", "/index.html":
-		if _, err := os.Stat(filepath.Join(webRoot, "dist", "index.html")); err == nil {
-			rel = filepath.Join("dist", "index.html")
-		} else {
-			rel = "index.html"
-		}
-		contentType = "text/html; charset=utf-8"
-	case "/legacy":
-		rel = "index.html"
+		rel = filepath.Join("dist", "index.html")
 		contentType = "text/html; charset=utf-8"
 	case "/workbench.js":
 		rel = filepath.Join("dist", "workbench.js")
 		contentType = "application/javascript; charset=utf-8"
 	case "/workbench.css":
 		rel = filepath.Join("dist", "workbench.css")
-		contentType = "text/css; charset=utf-8"
-	case "/app.js":
-		rel = "app.js"
-		contentType = "application/javascript; charset=utf-8"
-	case "/app.css":
-		rel = "app.css"
 		contentType = "text/css; charset=utf-8"
 	default:
 		if assetJSRe.MatchString(path) {
@@ -611,6 +598,14 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request, path string
 	}
 	content, err := os.ReadFile(filepath.Join(webRoot, rel))
 	if err != nil {
+		if (path == "/" || path == "/index.html") && errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error": "工作台前端尚未构建（缺少 web/dist/index.html），请先执行 bun run build:web。",
+				"code":  "WORKBENCH_DIST_MISSING",
+				"cli":   "bun run build:web",
+			})
+			return true
+		}
 		return false
 	}
 	w.Header().Set("Content-Type", contentType)

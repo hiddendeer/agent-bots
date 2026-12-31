@@ -400,3 +400,110 @@ func TestAuthTicketEndpointForExternalReuse(t *testing.T) {
 		t.Fatalf("expected 200 using bootstrapped cookie, got %d", stResp.StatusCode)
 	}
 }
+
+func TestStaticServingRemovesLegacyAndRequiresDist(t *testing.T) {
+	stateDir := t.TempDir()
+	root := t.TempDir()
+	webDir := filepath.Join(root, "web")
+	if err := os.MkdirAll(webDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>legacy</html>"), 0o644)
+	_ = os.WriteFile(filepath.Join(webDir, "app.js"), []byte("console.log('legacy');"), 0o644)
+	_ = os.WriteFile(filepath.Join(webDir, "app.css"), []byte("body{}"), 0o644)
+
+	authMgr, err := auth.New(auth.Config{Mode: auth.ModeStrict, BindHost: "127.0.0.1", StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := taskstore.New(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Start(Config{
+		BindHost:    "127.0.0.1",
+		Port:        0,
+		BackendMode: BackendGoOnly,
+		ProjectRoot: root,
+		Auth:        authMgr,
+		TaskStore:   store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// Without web/dist/index.html, "/" and "/index.html" must return 503 WORKBENCH_DIST_MISSING (no fallback to legacy).
+	for _, p := range []string{"/", "/index.html"} {
+		resp, err := http.Get(srv.URL() + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || body["code"] != "WORKBENCH_DIST_MISSING" || body["cli"] != "bun run build:web" {
+			t.Fatalf("GET %s without dist: expected 503 WORKBENCH_DIST_MISSING, got %d %+v", p, resp.StatusCode, body)
+		}
+	}
+	for _, p := range []string{"/legacy", "/app.js", "/app.css"} {
+		resp, err := http.Get(srv.URL() + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s without dist: expected 404, got %d", p, resp.StatusCode)
+		}
+	}
+
+	// Once web/dist assets exist, "/" and "/workbench.js" return 200 with dist contents, while legacy routes remain 404.
+	distDir := filepath.Join(webDir, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantHTML := "<html>dist-workbench</html>"
+	wantJS := "console.log('dist');"
+	_ = os.WriteFile(filepath.Join(distDir, "index.html"), []byte(wantHTML), 0o644)
+	_ = os.WriteFile(filepath.Join(distDir, "workbench.js"), []byte(wantJS), 0o644)
+
+	resp, err := http.Get(srv.URL() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotHTML strings.Builder
+	buf := make([]byte, 256)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			gotHTML.Write(buf[:n])
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || gotHTML.String() != wantHTML {
+		t.Fatalf("GET / with dist: expected 200 %q, got %d %q", wantHTML, resp.StatusCode, gotHTML.String())
+	}
+
+	jsResp, err := http.Get(srv.URL() + "/workbench.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsResp.Body.Close()
+	if jsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /workbench.js with dist: expected 200, got %d", jsResp.StatusCode)
+	}
+
+	for _, p := range []string{"/legacy", "/app.js", "/app.css"} {
+		resp, err := http.Get(srv.URL() + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s with dist: expected 404, got %d", p, resp.StatusCode)
+		}
+	}
+}
