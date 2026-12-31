@@ -1,0 +1,6 @@
+{
+  "name": "PiWorkbenchDesktop",
+  "identifier": "local.agentbotspi.desktop",
+  "version": "0.1.0-mvp",
+  "out": "build"
+}
