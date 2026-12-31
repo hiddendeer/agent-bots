@@ -1,0 +1,76 @@
+@layer components {
+  .doctor,
+  .doctor-title,
+  .doctor li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .doctor {
+    margin-bottom: 20px;
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 13px 16px;
+    gap: 18px;
+    font-size: 13px;
+  }
+  .doctor-title {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0 6px;
+    color: var(--accent);
+    border-right: 1px solid var(--line);
+    padding-right: 18px;
+  }
+  .doctor small {
+    display: block;
+    grid-column: span 2;
+    white-space: nowrap;
+  }
+  .doctor ul {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr) 1.2fr;
+    gap: 12px;
+    flex: 1;
+  }
+  .doctor li {
+    align-items: start;
+    white-space: nowrap;
+  }
+  .doctor li svg {
+    margin-top: 3px;
+  }
+  .doctor button {
+    margin-left: auto;
+    flex: none;
+  }
+  .doctor-error {
+    color: #955315;
+  }
+  @media (max-width: 1110px) {
+    .doctor ul {
+      grid-template-columns: repeat(3, 1fr);
+    }
+  }
+  @media (max-width: 640px) {
+    .doctor {
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .doctor-title {
+      display: flex;
+      border: none;
+    }
+    .doctor ul,
+    .doctor-error {
+      flex-basis: 100%;
+      order: 1;
+    }
+  }
+  @media (max-width: 440px) {
+    .doctor ul {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+}

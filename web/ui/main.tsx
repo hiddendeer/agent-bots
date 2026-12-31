@@ -19,7 +19,14 @@ import { type Draft, type Run, useStore } from "./data";
 import { Board, Create, Detail } from "./Tasks";
 import { Team, Memory, Market, Stream } from "./Resources";
 import { Lobby } from "./Lobby";
+import { DesktopDoctor } from "./DesktopDoctor";
 import "./style.css";
+
+const desktop =
+  new URLSearchParams(location.search).get("desktop") === "1" ||
+  Boolean(
+    (window as Window & { chrome?: { webview?: unknown } }).chrome?.webview,
+  );
 
 const pages = [
   ["任务中心", ClipboardList],
@@ -192,6 +199,7 @@ function App() {
           </span>
         </header>
         <div className="workspace" key={page}>
+          {desktop && page === 0 && <DesktopDoctor />}
           {data.health && data.health.status !== "healthy" && (
             <p className="warning">
               {data.health.bannerText || "模型通道不稳定，正在自动恢复。"}
