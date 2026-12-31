@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
@@ -27,6 +27,7 @@ import {
 } from "../engine/llm-resilience.ts";
 import { type MatchTraceEntry, runWithExecutionContext } from "../engine/task-context.ts";
 import { createBlackboardWorkflow } from "../graph/workflow.ts";
+import { getLobbyTopic, linkLobbyMessageToTask, type LobbyTopic } from "../lobby/lobby-store.ts";
 import { ingestApprovedTaskMemory, ingestRejectedTaskLesson } from "../memory/index.ts";
 import { recordTelemetryEvent } from "../telemetry/index.ts";
 
@@ -69,6 +70,7 @@ export interface TaskStepRecord {
 
 export interface McpTaskRecord {
   readonly taskId: string;
+  readonly idempotencyKey?: string;
   title?: string;
   readonly mode: McpTaskMode;
   status: McpTaskStatus;
@@ -276,6 +278,8 @@ function pushStep(record: McpTaskRecord, step: Omit<TaskStepRecord, "id" | "ts">
 }
 
 export interface SubmitTaskInput {
+  readonly idempotencyKey?: string;
+  readonly sourceLobby?: { topicId: string; messageId: string };
   readonly title?: string;
   readonly mode: McpTaskMode;
   readonly requirement: string;
@@ -291,13 +295,49 @@ export interface SubmitTaskInput {
  * 实际 LangGraph + 0 Token 定标 + 隔离 Worker 在后台异步执行并实时推送 SSE。
  */
 export async function submitBlackboardTask(input: SubmitTaskInput): Promise<McpTaskRecord> {
+  return submitTaskOnce(input).task;
+}
+
+export class LobbyMessageNotFound extends Error {}
+
+export interface SubmitTaskResult {
+  task: McpTaskRecord;
+  deduplicated: boolean;
+  topic?: LobbyTopic;
+}
+
+// 单进程内从校验到关联完成之间不能 await，否则并发请求可能同时通过查重。
+export function submitTaskOnce(input: SubmitTaskInput): SubmitTaskResult {
   ensureStoreLoaded();
+  const source = input.sourceLobby;
+  const topic = source && getLobbyTopic(source.topicId);
+  const message = topic?.messages.find((m) => m.id === source?.messageId);
+  if (source && !message) throw new LobbyMessageNotFound("未找到对应大厅消息");
+  const idempotencyKey = input.idempotencyKey?.trim() || undefined;
+  if (idempotencyKey) {
+    for (const record of taskStore.values()) {
+      if (record.idempotencyKey === idempotencyKey) {
+        return { task: cloneRecord(record), deduplicated: true, topic };
+      }
+    }
+  }
+  const linked = message?.linkedTaskId && taskStore.get(message.linkedTaskId);
+  if (linked) return { task: cloneRecord(linked), deduplicated: true, topic };
+
   const cfg = loadConfig();
   const taskId = `mcp-${randomUUID().slice(0, 8)}`;
   const now = nowIso();
   const workspaceDir = input.cwd?.trim() ? resolve(input.cwd.trim()) : cfg.projectRoot;
   const artifactDir = join(cfg.artifactsRoot, taskId);
-  const requiredTags = (input.requiredTags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+  let requiredTags = (input.requiredTags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+  // 兼容历史确认卡：仅在原样提交且没有在岗 Bot 支持这些标签时移除自动建议。
+  const suggested = message?.taskDraft?.requiredTags ?? message?.proposedTags;
+  if (requiredTags.length && suggested?.length === requiredTags.length &&
+      suggested.every((tag, i) => tag.trim().toLowerCase() === requiredTags[i]) &&
+      !listBots().some((bot) => bot.supportedTaskTypes.includes(input.mode) &&
+        bot.tags.some((tag) => requiredTags.includes(tag.toLowerCase())))) {
+    requiredTags = [];
+  }
   const teamBudget: TeamBudget = {
     maxRounds: Math.max(1, Math.min(12, Number(input.teamBudget?.maxRounds) || 6)),
     maxMembers: Math.max(1, Math.min(8, Number(input.teamBudget?.maxMembers) || 4)),
@@ -305,6 +345,7 @@ export async function submitBlackboardTask(input: SubmitTaskInput): Promise<McpT
 
   const record: McpTaskRecord = {
     taskId,
+    idempotencyKey,
     title: deriveTitle(input.title, input.requirement, input.mode),
     mode: input.mode,
     status: "QUEUED",
@@ -342,12 +383,22 @@ export async function submitBlackboardTask(input: SubmitTaskInput): Promise<McpT
     auditLog: [`[${now}] workbench: task=${taskId} mode=${input.mode} tags=[${requiredTags.join(",")}] queued`],
   };
 
+  mkdirSync(cfg.mcpTasksDir, { recursive: true });
+  const path = join(cfg.mcpTasksDir, taskId + ".json");
+  writeFileSync(path, JSON.stringify(record, null, 2), { flag: "wx" });
+  try {
+    if (source && !linkLobbyMessageToTask(source.topicId, source.messageId, taskId)) {
+      throw new LobbyMessageNotFound("未找到对应大厅消息");
+    }
+  } catch (error) {
+    rmSync(path, { force: true });
+    throw error;
+  }
   taskStore.set(taskId, record);
-  await persistTask(record);
   emitTaskUpdate(record);
 
   void runTaskInBackground(record, input.requirement);
-  return cloneRecord(record);
+  return { task: cloneRecord(record), deduplicated: false, topic };
 }
 
 function buildSettlementItems(record: McpTaskRecord): WeightedSettlementItem[] {
@@ -510,8 +561,15 @@ async function runTaskInBackground(
   record.teamMessages = [];
   record.matchTrace = [];
   record.updatedAt = nowIso();
-  await persistTask(record);
-  emitTaskUpdate(record);
+  // 收尾写盘期间，轮询仍读到运行态。释放执行权、更新状态和通知订阅者之间不让出事件循环。
+  async function publishFinalState(snapshot: McpTaskRecord): Promise<void> {
+    if (activeControllers.get(record.taskId) !== controller) return;
+    await persistTask(snapshot);
+    if (activeControllers.get(record.taskId) !== controller) return;
+    activeControllers.delete(record.taskId);
+    Object.assign(record, snapshot);
+    emitTaskUpdate(record);
+  }
 
   let streamBuffer = "";
   let lastPreviewEmit = 0;
@@ -521,6 +579,8 @@ async function runTaskInBackground(
     : requirement;
 
   try {
+    await persistTask(record);
+    emitTaskUpdate(record);
     await runWithExecutionContext(
       {
         taskId: record.taskId,
@@ -770,106 +830,106 @@ async function runTaskInBackground(
       throw new Error("任务已人工中止");
     }
 
+    const snapshot = cloneRecord(record);
     const finished = nowIso();
-    record.activePid = undefined;
-    record.activeBotId = undefined;
-    record.streamPreview = "";
-    record.updatedAt = finished;
-    record.finishedAt = finished;
+    snapshot.activePid = undefined;
+    snapshot.activeBotId = undefined;
+    snapshot.streamPreview = "";
+    snapshot.updatedAt = finished;
+    snapshot.finishedAt = finished;
 
     // 仅异常/熔断/待签字才进 Needs You（IN_REVIEW）
-    if (record.breakerReason) {
-      record.status = "IN_REVIEW";
-      record.currentStage = "needs_arbitration";
-      if (record.contract && record.contract.status !== "BREACHED") {
-        updateContractStatus(record.contract, "BREACHED", { settled: true });
+    if (snapshot.breakerReason) {
+      snapshot.status = "IN_REVIEW";
+      snapshot.currentStage = "needs_arbitration";
+      if (snapshot.contract && snapshot.contract.status !== "BREACHED") {
+        updateContractStatus(snapshot.contract, "BREACHED", { settled: true });
       }
-      pushStep(record, {
+      pushStep(snapshot, {
         kind: "review",
         title: "已冻结并置顶待处理（等待人工仲裁）",
-        detail: record.breakerReason,
+        detail: snapshot.breakerReason,
         status: "error",
       });
-      record.auditLog.push(`[${finished}] workbench: frozen for arbitration (${record.breakerReason})`);
-    } else if (record.requireReview) {
-      record.status = "IN_REVIEW";
-      record.currentStage = "in_review";
-      updateContractStatus(record.contract, "SUBMITTED");
-      pushStep(record, {
+      snapshot.auditLog.push(`[${finished}] workbench: frozen for arbitration (${snapshot.breakerReason})`);
+    } else if (snapshot.requireReview) {
+      snapshot.status = "IN_REVIEW";
+      snapshot.currentStage = "in_review";
+      updateContractStatus(snapshot.contract, "SUBMITTED");
+      pushStep(snapshot, {
         kind: "review",
         title: "已提交待验收（合同进入待确认）",
         detail: "请审阅交付结果后选择「通过」或「打回」。",
         status: "running",
       });
-      record.auditLog.push(`[${finished}] workbench: awaiting human review`);
+      snapshot.auditLog.push(`[${finished}] workbench: awaiting human review`);
     } else {
-      record.status = "DONE";
-      record.currentStage = "done";
-      updateContractStatus(record.contract, "FULFILLED", { settled: true });
-      const summary = settleRecordCredit(record, "approved", "自动验收结清");
+      snapshot.status = "DONE";
+      snapshot.currentStage = "done";
+      updateContractStatus(snapshot.contract, "FULFILLED", { settled: true });
+      const summary = settleRecordCredit(snapshot, "approved", "自动验收结清");
       if (summary) {
-        record.auditLog.push(`[${finished}] contract FULFILLED -> ${summary}`);
+        snapshot.auditLog.push(`[${finished}] contract FULFILLED -> ${summary}`);
       }
     }
 
-    await persistTask(record);
-    emitTaskUpdate(record);
+    await publishFinalState(snapshot);
   } catch (err) {
+    const snapshot = cloneRecord(record);
     const finished = nowIso();
     const message = err instanceof Error ? err.message : String(err);
-    record.activePid = undefined;
-    record.activeBotId = undefined;
-    record.streamPreview = "";
-    record.updatedAt = finished;
-    record.finishedAt = finished;
+    snapshot.activePid = undefined;
+    snapshot.activeBotId = undefined;
+    snapshot.streamPreview = "";
+    snapshot.updatedAt = finished;
+    snapshot.finishedAt = finished;
 
     if (controller.signal.aborted) {
-      record.status = "ABORTED";
-      record.currentStage = "aborted";
-      record.error = "已人工中止执行";
-      updateContractStatus(record.contract, "VOIDED", { settled: true });
-      pushStep(record, {
+      snapshot.status = "ABORTED";
+      snapshot.currentStage = "aborted";
+      snapshot.error = "已人工中止执行";
+      updateContractStatus(snapshot.contract, "VOIDED", { settled: true });
+      pushStep(snapshot, {
         kind: "error",
         title: "任务已人工中止（合同已终止）",
         detail: message,
         status: "error",
       });
-      record.auditLog.push(`[${finished}] aborted by user`);
+      snapshot.auditLog.push(`[${finished}] aborted by user`);
     } else {
       const cls = classifyError(err);
       if (cls.isInfra) {
         // 基础设施/模型额度/网络/ACP 启动故障：绝不误扣 AI同事信用分，自动挂起等待通道恢复后自动续跑
-        record.status = "PAUSED_INFRA";
-        record.currentStage = "paused_infra";
-        record.pausedReason = cls.humanReason;
-        record.error = undefined;
-        record.finishedAt = undefined;
-        updateContractStatus(record.contract, "PAUSED");
-        pushStep(record, {
+        snapshot.status = "PAUSED_INFRA";
+        snapshot.currentStage = "paused_infra";
+        snapshot.pausedReason = cls.humanReason;
+        snapshot.error = undefined;
+        snapshot.finishedAt = undefined;
+        updateContractStatus(snapshot.contract, "PAUSED");
+        pushStep(snapshot, {
           kind: "stage",
           title: `已自动暂停等待恢复（免扣信用分 · ${cls.humanReason}）`,
           detail: "检测到模型额度/网络或本地环境异常，不计 AI同事违约；系统将在通道恢复后自动续跑。",
           status: "running",
         });
-        record.auditLog.push(`[${finished}] paused_infra (no credit penalty): ${cls.category} - ${cls.humanReason}`);
+        snapshot.auditLog.push(`[${finished}] paused_infra (no credit penalty): ${cls.category} - ${cls.humanReason}`);
       } else {
-        record.status = "FAILED";
-        record.currentStage = "failed";
-        record.error = message;
-        updateContractStatus(record.contract, "BREACHED", { settled: true });
-        const summary = settleRecordCredit(record, "failed", message.slice(0, 40));
-        pushStep(record, {
+        snapshot.status = "FAILED";
+        snapshot.currentStage = "failed";
+        snapshot.error = message;
+        updateContractStatus(snapshot.contract, "BREACHED", { settled: true });
+        const summary = settleRecordCredit(snapshot, "failed", message.slice(0, 40));
+        pushStep(snapshot, {
           kind: "error",
           title: "任务执行失败（合同违约结算）",
           detail: summary ? `${message}｜${summary}` : message,
           status: "error",
         });
-        record.auditLog.push(`[${finished}] error: ${message}${summary ? ` | ${summary}` : ""}`);
+        snapshot.auditLog.push(`[${finished}] error: ${message}${summary ? ` | ${summary}` : ""}`);
       }
     }
 
-    await persistTask(record);
-    emitTaskUpdate(record);
+    await publishFinalState(snapshot);
   } finally {
     if (activeControllers.get(record.taskId) === controller) {
       activeControllers.delete(record.taskId);
@@ -901,6 +961,12 @@ export async function abortBlackboardTask(taskId: string): Promise<McpTaskRecord
   return cloneRecord(record);
 }
 
+function assertReviewable(record: McpTaskRecord): void {
+  if (record.status !== "IN_REVIEW" || activeControllers.has(record.taskId)) {
+    throw new Error("仅待验收且已停止执行的任务可以通过或打回。");
+  }
+}
+
 export async function approveBlackboardTask(
   taskId: string,
   note?: string,
@@ -909,6 +975,7 @@ export async function approveBlackboardTask(
   const record = taskStore.get(taskId);
   if (!record) return undefined;
 
+  assertReviewable(record);
   const now = nowIso();
   record.status = "DONE";
   record.currentStage = "done";
@@ -942,9 +1009,7 @@ export async function rejectBlackboardTask(
   ensureStoreLoaded();
   const record = taskStore.get(taskId);
   if (!record) return undefined;
-  if (activeControllers.has(taskId)) {
-    throw new Error("任务正在执行中，请先中止或等待完成后再打回重做。");
-  }
+  assertReviewable(record);
 
   const baseRequirement = record.requirement?.trim() || record.title || "";
   if (!baseRequirement) {
@@ -956,6 +1021,10 @@ export async function rejectBlackboardTask(
 
   const now = nowIso();
   record.attempt = (record.attempt ?? 0) + 1;
+  // 在首次异步写盘前退出待验收状态，避免并发请求重复结算。
+  record.status = "QUEUED";
+  record.currentStage = "queued";
+  record.finishedAt = undefined;
   record.verifyVerdict = "REJECT";
   record.reviewNote = feedback.trim();
   record.error = undefined;
@@ -982,7 +1051,7 @@ export async function rerunBlackboardTask(taskId: string): Promise<McpTaskRecord
   ensureStoreLoaded();
   const record = taskStore.get(taskId);
   if (!record) return undefined;
-  if (activeControllers.has(taskId)) {
+  if (record.status === "QUEUED" || activeControllers.has(taskId)) {
     throw new Error("任务正在执行中，无法重复启动。");
   }
   const baseRequirement = record.requirement?.trim() || record.title || "";
@@ -991,6 +1060,9 @@ export async function rerunBlackboardTask(taskId: string): Promise<McpTaskRecord
   }
 
   const now = nowIso();
+  record.status = "QUEUED";
+  record.currentStage = "queued";
+  record.finishedAt = undefined;
   record.attempt = (record.attempt ?? 0) + 1;
   record.error = undefined;
   record.breakerReason = "";

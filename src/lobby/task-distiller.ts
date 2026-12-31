@@ -111,7 +111,7 @@ function buildFallbackDraft(
     mode,
     maxMembers: mode === "team-collab" ? Math.min(4, Math.max(2, new Set(botMsgs.map((b) => b.authorId)).size)) : 1,
     maxRounds: mode === "team-collab" ? 4 : 2,
-    requiredTags: anchor?.proposedTags?.slice(0, 4) ?? [],
+    requiredTags: [],
     requirement: unique
       .map((m) => `### ${m.role === "user" ? "用户想法" : m.authorName}\n${m.content}`)
       .join("\n\n"),
@@ -164,7 +164,7 @@ export async function distillTopicToTask(input: {
     '  "mode": "team-collab | rd-pipeline | prd-review | review | code-and-verify",',
     '  "maxMembers": 1,',
     '  "maxRounds": 4,',
-    '  "requiredTags": ["最多4个短标签"],',
+    '  "requiredTags": [],',
     '  "requirement": "结构完整、可直接交给员工执行的多段 Markdown 正文",',
     '  "acceptanceCriteria": ["具体可验收条目1", "条目2"],',
     '  "filteredNoiseCount": 0,',
@@ -213,9 +213,8 @@ export async function distillTopicToTask(input: {
       mode,
       maxMembers: Math.max(1, Math.min(8, Number(parsed.maxMembers) || (mode === "team-collab" ? 3 : 1))),
       maxRounds: Math.max(1, Math.min(12, Number(parsed.maxRounds) || 4)),
-      requiredTags: Array.isArray(parsed.requiredTags)
-        ? parsed.requiredTags.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).slice(0, 4)
-        : [],
+      // 话题关键词不是能力约束。由模式派单，允许发布者在确认时指定能力。
+      requiredTags: [],
       requirement,
       acceptanceCriteria: Array.isArray(parsed.acceptanceCriteria)
         ? parsed.acceptanceCriteria.filter((c): c is string => typeof c === "string" && Boolean(c.trim())).slice(0, 6)

@@ -102,7 +102,7 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function emitUpdate(typing: LobbyTypingState | null = currentTyping): void {
+export function emitUpdate(typing: LobbyTypingState | null = currentTyping): void {
   currentTyping = typing;
   lobbyBus.emit("update", {
     topics: listLobbyTopics(),

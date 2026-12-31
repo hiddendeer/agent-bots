@@ -32,6 +32,7 @@ import {
   getLobbySnapshot,
   postIdeaToLobby,
   runLobbyAgUiStream,
+  emitUpdate as emitLobbyUpdate,
   subscribeLobbyEvents,
 } from "../lobby/lobby-service.ts";
 import {
@@ -83,6 +84,8 @@ import {
   rerunBlackboardTask,
   resumePausedInfraTasks,
   submitBlackboardTask,
+  submitTaskOnce,
+  LobbyMessageNotFound,
   subscribeWorkbenchEvents,
 } from "./task-store.ts";
 
@@ -559,6 +562,7 @@ async function handleApiRequest(
     try {
       const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
       const topic = createLobbyTopic(typeof body.title === "string" ? body.title : undefined);
+      emitLobbyUpdate();
       writeJson(res, 201, { topic, topics: listLobbyTopics() });
     } catch (err) {
       writeJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
@@ -573,6 +577,7 @@ async function handleApiRequest(
       writeJson(res, 404, { error: "未找到该话题" });
       return true;
     }
+    emitLobbyUpdate();
     writeJson(res, 200, { ok: true, topics: listLobbyTopics() });
     return true;
   }
@@ -666,6 +671,7 @@ async function handleApiRequest(
       writeJson(res, 404, { error: "未找到对应大厅消息" });
       return true;
     }
+    emitLobbyUpdate();
     writeJson(res, 200, { topic, topics: listLobbyTopics() });
     return true;
   }
@@ -683,6 +689,7 @@ async function handleApiRequest(
     if (linkedMsg?.taskDraft) {
       void ingestDistilledTaskMemory(linkedMsg.taskDraft, linkMatch[1]).catch(() => {});
     }
+    emitLobbyUpdate();
     writeJson(res, 200, { topic, topics: listLobbyTopics() });
     return true;
   }
@@ -1116,7 +1123,22 @@ async function handleApiRequest(
         : undefined;
       const requiredTags = parseStringArray(body.requiredTags);
 
-      const record = await submitBlackboardTask({
+      const header = req.headers["idempotency-key"];
+      const idempotencyKey = (typeof body.idempotencyKey === "string" && body.idempotencyKey.trim())
+        || (Array.isArray(header) ? header[0] : header);
+      const source = body.sourceLobby;
+      let sourceLobby: { topicId: string; messageId: string } | undefined;
+      if (source !== undefined) {
+        if (!source || typeof source !== "object" ||
+            !("topicId" in source) || typeof source.topicId !== "string" ||
+            !("messageId" in source) || typeof source.messageId !== "string") {
+          throw new LobbyMessageNotFound("未找到对应大厅消息");
+        }
+        sourceLobby = { topicId: source.topicId.trim(), messageId: source.messageId.trim() };
+      }
+      const result = submitTaskOnce({
+        idempotencyKey,
+        sourceLobby,
         title: typeof body.title === "string" ? body.title : undefined,
         mode: rawMode as McpTaskMode,
         requirement,
@@ -1129,9 +1151,19 @@ async function handleApiRequest(
         requireReview: body.requireReview !== false,
         cwd: typeof body.cwd === "string" ? body.cwd : undefined,
       });
-      writeJson(res, 201, { task: record });
+      if (sourceLobby && !result.deduplicated) {
+        emitLobbyUpdate();
+        const draft = result.topic?.messages.find((m) => m.id === sourceLobby.messageId)?.taskDraft;
+        if (draft) void ingestDistilledTaskMemory(draft, sourceLobby.topicId).catch(() => {});
+      }
+      writeJson(res, result.deduplicated ? 200 : 201, {
+        ...result,
+        topics: result.topic ? listLobbyTopics() : undefined,
+      });
     } catch (err) {
-      writeJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      writeJson(res, err instanceof LobbyMessageNotFound ? 404 : 400, {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
     return true;
   }
@@ -1174,12 +1206,16 @@ async function handleApiRequest(
     if (action === "approve" && method === "POST") {
       const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
       const note = typeof body.note === "string" ? body.note : undefined;
-      const record = await approveBlackboardTask(taskId, note);
-      if (!record) {
-        writeJson(res, 404, { error: "未找到该任务" });
-        return true;
+      try {
+        const record = await approveBlackboardTask(taskId, note);
+        if (!record) {
+          writeJson(res, 404, { error: "未找到该任务" });
+          return true;
+        }
+        writeJson(res, 200, { task: record });
+      } catch (err) {
+        writeJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
       }
-      writeJson(res, 200, { task: record });
       return true;
     }
 

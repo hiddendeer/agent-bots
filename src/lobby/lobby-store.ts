@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BotBackendType, BotRole } from "../blackboard/bot-store.ts";
 import type { TaskType } from "../blackboard/state.ts";
@@ -74,7 +74,13 @@ function ensureDir(filePath: string): void {
 function saveTopics(topics: LobbyTopic[]): void {
   const path = storePath();
   ensureDir(path);
-  writeFileSync(path, JSON.stringify(topics, null, 2), "utf8");
+  const temp = path + ".tmp";
+  try {
+    writeFileSync(temp, JSON.stringify(topics, null, 2), "utf8");
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 
 function seedTopic(): LobbyTopic {
@@ -175,11 +181,12 @@ export function linkLobbyMessageToTask(topicId: string, messageId: string, taskI
   const topic = topics.find((t) => t.id === topicId);
   if (!topic) return undefined;
   const msg = topic.messages.find((m) => m.id === messageId);
-  if (msg) {
-    msg.linkedTaskId = taskId;
-    topic.updatedAt = nowIso();
-    saveTopics(topics);
-  }
+  if (!msg) return undefined;
+  const updatedAt = nowIso();
+  const messages = topic.messages.map((m) => m === msg ? { ...m, linkedTaskId: taskId } : m);
+  saveTopics(topics.map((t) => t === topic ? { ...topic, messages, updatedAt } : t));
+  msg.linkedTaskId = taskId;
+  topic.updatedAt = updatedAt;
   return topic;
 }
 
