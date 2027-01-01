@@ -16,6 +16,7 @@ import {
   ArrowUp,
   AtSign,
   Brain,
+  Building2,
   Briefcase,
   Check,
   ChevronRight,
@@ -68,16 +69,13 @@ import {
 } from "./data";
 import { DesktopDoctor } from "./DesktopDoctor";
 import type { Project } from "./data";
-import { ProjectPanel, ProjectEditor, ProjectMenu, ProjectForm, desktopFolder, removeProject, legacyRoots, finishMigration } from "./Projects";
-import { OfficeView } from "./OfficeView";
+import { OfficeRosterPanel, ProjectPanel, ProjectEditor, ProjectMenu, ProjectForm, desktopFolder, removeProject, legacyRoots, finishMigration } from "./Projects";
+import { OfficeView, OfficeTabs, resolveBotOfficeStatus } from "./OfficeView";
 import { Avatar, FaceAvatarImg, Modal, Select } from "./kit";
 import { PRESET_AVATAR_MAP, resolveBotAvatarUrl } from "./avatars";
 import { ArbitrationActions, Board } from "./Tasks";
 import { MainChat } from "./Lobby";
 import { BotForm, Market, Memory, Stream, Team } from "./Resources";
-import {
-  resolveBotOfficeStatus,
-} from "./OfficeView";
 import { EnvSetupModal } from "./EnvSetupModal";
 import {
   avatarToneIndex,
@@ -104,7 +102,7 @@ import {
   taskShortStatus,
 } from "./squads";
 
-export type View = "desk" | "tasks" | "stream" | "team" | "memory" | "market";
+export type View = "office" | "desk" | "tasks" | "stream" | "team" | "memory" | "market";
 type CenterMode = "chat" | "goal" | "task";
 
 const Markdown = lazy(() => import("./Markdown"));
@@ -125,6 +123,7 @@ const viewTitles: Record<Exclude<View, "desk">, string> = {
   tasks: "任务中心",
   stream: "执行动态",
   team: "AI 同事",
+  office: "办公室",
   memory: "团队记忆",
   market: "同事市场",
 };
@@ -970,7 +969,9 @@ export function Desk(props: Props) {
   const { tasks, topics, bots, projects } = data;
   const [projectId, setProjectId] = useState("");
   const project = projects.find(p => p.id === projectId) || defaultProject(projects, bots) || projects[0];
-  const [office, setOffice] = useState(false);
+  const office = view === "office";
+  const [allStaff, setAllStaff] = useState(false);
+  const officeProject = allStaff ? undefined : project;
   const [adding, setAdding] = useState("");
   const [editing, setEditing] = useState("");
   const editedProject = projects.find(p => p.id === editing);
@@ -1031,6 +1032,17 @@ export function Desk(props: Props) {
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
   const [selectedTopicId, setSelectedTopicId] = useState<string>("");
   const [selectedOfficeBotId, setSelectedOfficeBotId] = useState("");
+  const [rosterError, setRosterError] = useState("");
+  useEffect(() => {
+    if ((view !== "office" && view !== "team") || !data.ready || bots.length || data.backendMode !== "go-hybrid") return;
+    // A fresh Go snapshot has no bots.json. Initialize only on entering the office.
+    let active = true;
+    setRosterError("");
+    api("bots?initialize=1", undefined, "GET").catch(e => {
+      if (active) setRosterError(e.message);
+    });
+    return () => { active = false; };
+  }, [view, data.ready, data.backendMode, bots.length]);
   const [draftMention, setDraftMention] = useState<{
     name: string;
     nonce: number;
@@ -1167,9 +1179,8 @@ export function Desk(props: Props) {
 
   useEffect(() => {
     function onHash() {
-      if (location.hash === "#lobby") {
-        setCenterMode("chat");
-      }
+      if (location.hash === "#lobby") setCenterMode("chat");
+      else if (location.hash === "#desk") setCenterMode(m => m === "chat" ? "goal" : m);
     }
     addEventListener("hashchange", onHash);
     return () => removeEventListener("hashchange", onHash);
@@ -1279,7 +1290,7 @@ export function Desk(props: Props) {
   }
 
   function openMainChat(topicId?: string) {
-    if (view !== "desk") navigate("desk");
+    if (location.hash !== "#lobby") location.hash = "#lobby";
     if (topicId !== undefined) setSelectedTopicId(topicId);
     setCenterMode("chat");
     show("");
@@ -1299,10 +1310,10 @@ export function Desk(props: Props) {
   }
 
   function visitTask(t: Task) {
-    if (view !== "desk") navigate("desk");
+    navigate("desk");
     setSelectedTaskId(t.taskId);
     setCenterMode("task");
-    setOffice(false);
+    setAllStaff(false);
     setSelectedOfficeBotId("");
     setProjectId(t.projectId || "");
     show("");
@@ -1326,7 +1337,7 @@ export function Desk(props: Props) {
     setAdding("");
     setImporting(false);
     setCollapsed(false);
-    selectProject(result.project);
+    selectProject(result.project, office);
   }
 
   function addProject() {
@@ -1356,26 +1367,35 @@ export function Desk(props: Props) {
     if (project?.id !== id) return;
     setProjectId("");
     setSelectedOfficeBotId("");
-    setOffice(false);
+    setAllStaff(false);
     edit("");
     attach(undefined);
   }
 
-  function selectProject(p: Project) {
-    if (view !== "desk") navigate("desk");
-    setProjectId(p.id);
-    setOffice(false);
+  function openOffice() {
+    setAllStaff(false);
     setSelectedOfficeBotId("");
-    edit("");
-    attach(undefined);
-    choose(p.defaultMode || "code-and-verify");
+    show("");
+    navigate("office");
+  }
+
+  function selectProject(p: Project, inOffice = false) {
+    navigate(inOffice ? "office" : "desk");
+    setProjectId(p.id);
+    setAllStaff(false);
+    setSelectedOfficeBotId("");
+    if (p.id !== project?.id || centerMode !== "goal") {
+      edit("");
+      attach(undefined);
+      choose(p.defaultMode || "code-and-verify");
+      assign("");
+      engineSet("");
+    }
     setSelectedTaskId("");
     setCenterMode("goal");
     show("");
     warn("");
-    assign("");
-    engineSet("");
-    requestAnimationFrame(() => input.current?.focus());
+    if (!inOffice) requestAnimationFrame(() => input.current?.focus());
   }
 
   function projectTone(p: Project) {
@@ -1524,6 +1544,12 @@ export function Desk(props: Props) {
         },
       },
       {
+        id: "act:office",
+        label: "办公室",
+        meta: "查看同事和派活",
+        onSelect: openOffice,
+      },
+      {
         id: "act:team",
         label: "AI 同事",
         meta: `${bots.length} 人`,
@@ -1610,6 +1636,7 @@ export function Desk(props: Props) {
 
   function handleSelectOfficeBot(botId: string) {
     setSelectedOfficeBotId(botId);
+    if (botId && window.matchMedia("(max-width: 1100px)").matches) show("right");
     if (rightCollapsed) {
       setRightCollapsed(false);
       try {
@@ -1619,11 +1646,13 @@ export function Desk(props: Props) {
   }
 
   function assignBotTask(targetBot: Data["bots"][number]) {
+    show("");
     create({ mode: "team-collab", targetBotId: targetBot.id, title: "向 " + targetBot.name + " 派活" });
   }
 
   const rightTitle =
-    view === "tasks"
+    office ? selectedOfficeBotId ? "同事详情" : officeProject ? "项目详情" : "团队概览"
+    : view === "tasks"
       ? "任务概览"
       : view === "team"
         ? "团队概览"
@@ -1681,14 +1710,11 @@ export function Desk(props: Props) {
         <div className="d-lobby-avatar-wrap">
           <button
             type="button"
-            className={"d-lobby-avatar" + (view === "team" ? " active" : "")}
-            aria-label="AI 同事库"
-            aria-current={view === "team" ? "page" : undefined}
-            title="AI 同事库"
-            onClick={() => {
-              show("");
-              navigate("team");
-            }}
+            className={"d-lobby-avatar" + (office ? " active" : "")}
+            aria-label="AI 同事办公室"
+            aria-current={office ? "page" : undefined}
+            title="AI 同事办公室"
+            onClick={openOffice}
           >
             <FaceAvatarImg
               src={PRESET_AVATAR_MAP["avatar-09"]}
@@ -1710,6 +1736,10 @@ export function Desk(props: Props) {
           <a href="#lobby" className={isDesk && centerMode === "chat" ? "on" : ""}
             onClick={(e) => { e.preventDefault(); openMainChat(); }}>
             <MessageSquare />团队对话
+          </a>
+          <a href="#office" className={office ? "on" : ""} aria-current={office ? "page" : undefined}
+            onClick={e => { e.preventDefault(); openOffice(); }}>
+            <Building2 />办公室
           </a>
           <a
             href="#team"
@@ -1760,8 +1790,8 @@ export function Desk(props: Props) {
               {projects.map(p => {
                 const pending = reviews.filter(t => t.projectId === p.id).length;
                 const active = running.filter(t => t.projectId === p.id).length;
-                return <div key={p.id} className={"p-project-row" + (isDesk && centerMode === "goal" && p.id === project?.id ? " on" : "")}>
-                  <button className="d-squad-item" onClick={() => selectProject(p)} title={p.rootPath}>
+                return <div key={p.id} className={"p-project-row" + ((office ? officeProject?.id === p.id : isDesk && centerMode === "goal" && p.id === project?.id) ? " on" : "")}>
+                  <button className="d-squad-item" onClick={() => selectProject(p, office)} title={p.rootPath}>
                     <span className={"d-dot " + projectTone(p)} /><span>{projectLabel(p, projects)}</span>
                     {pending > 0 && <i className="d-badge-warn" title="待决策">{pending}</i>}
                     {active > 0 && <i className="d-squad-count" title="进行中">{active}</i>}
@@ -1931,10 +1961,9 @@ export function Desk(props: Props) {
                 <>
                   <strong title={project?.rootPath}>{project ? projectLabel(project, projects) : "添加项目"}</strong>
                   {project && <div className="team-view-toggle">
-                    <button className={!office ? "on" : ""} onClick={() => {setOffice(false);setSelectedOfficeBotId("");}}>派活</button>
-                    <button className={office ? "on" : ""} onClick={() => setOffice(true)}>办公室</button>
+                    <button className="on" aria-pressed="true">派活</button>
+                    <button onClick={openOffice}>办公室</button>
                   </div>}
-                  {office && project && <button className="d-link" disabled={readOnly} onClick={() => setEditing(project.id)}>编辑团队</button>}
                 </>
               )}
               <div className="d-top-spacer" aria-hidden="true" />
@@ -1963,10 +1992,9 @@ export function Desk(props: Props) {
               <h1>添加第一个项目</h1>
               <p className="d-empty-status">{readOnly ? "当前为只读预览，请切换至混合模式后添加项目。" : "选择本机项目目录，为项目分配同事、发布任务并验收成果。"}</p>
               <button className="d-primary" disabled={busy || readOnly} onClick={addProject}>＋ 添加项目</button>
+              <button className="link" type="button" onClick={openOffice}>先看看办公室</button>
             </section>
-            : office && project ? <div className="d-subview"><div className="d-subview-inner wide">
-              <OfficeView bots={members} tasks={tasks} projectId={project.id} selectedBotId={selectedOfficeBotId} onSelectBot={handleSelectOfficeBot}/>
-            </div></div> : <>
+            : <>
             <div className="d-feed" ref={feed}>
               <div className="d-inner">
                 {data.ready && task && (
@@ -2307,7 +2335,7 @@ export function Desk(props: Props) {
               <div
                 className={
                   "d-subview-inner" +
-                  (view === "tasks" || view === "team" ? " wide" : "")
+                  (view === "tasks" || view === "team" || office ? " wide" : "")
                 }
               >
                 {data.health && data.health.status !== "healthy" && (
@@ -2363,9 +2391,45 @@ export function Desk(props: Props) {
                         bots={bots} projects={projects} busy={busy} readOnly={readOnly} run={run} create={create}
                         onOpenTask={visitTask} onOpenTopic={openMainChat} />} />}
                     {view === "stream" && <Stream {...subCommon} />}
+                    {office && <>
+                      <div className="heading office-heading">
+                        <h1>办公室</h1>
+                        <OfficeTabs office toggle={() => navigate("team")} />
+                      </div>
+                      <div className="office-tools">
+                        <select aria-label="办公室范围" value={officeProject?.id || ""} onChange={e => {
+                          const next = projects.find(p => p.id === e.target.value);
+                          if (next) selectProject(next, true);
+                          else { setAllStaff(true); setSelectedOfficeBotId(""); }
+                        }}>
+                          <option value="">全部同事</option>
+                          {projects.map(p => <option key={p.id} value={p.id}>{projectLabel(p, projects)}</option>)}
+                        </select>
+                        {officeProject ? <>
+                          <button className="office-qs-pill" onClick={() => selectProject(officeProject)}>派活</button>
+                          <button className="office-qs-pill" disabled={readOnly} onClick={() => setEditing(officeProject.id)}>编辑团队</button>
+                        </> : !projects.length && <>
+                          <button className="office-qs-pill" disabled={busy || readOnly} onClick={addProject}><FolderOpen/>关联本地项目</button>
+                          <button className="office-qs-pill" disabled={busy || readOnly} onClick={() => setAdding("create")}><FolderPlus/>新建本地项目</button>
+                        </>}
+                        <button className="office-qs-pill" disabled={readOnly} onClick={() => setEnvSetupOpen(true)}>环境</button>
+                      </div>
+                      <p className="office-guide">{officeProject
+                        ? "点击同事查看进展或向 TA 派活。切换项目可查看不同团队。"
+                        : projects.length ? "选择一个项目进入团队办公室，或点击同事查看可派活的项目。"
+                        : readOnly ? "切换到混合模式后可以关联本地项目和派活。"
+                        : "这里展示全部在岗同事。关联或新建项目后，就可以组队和派活。"}</p>
+                      {!bots.length && <p role="status">{rosterError || (readOnly ? "暂无同事快照，请在混合模式中初始化团队。" : "正在加载同事…")}</p>}
+                      {!!bots.length && !(officeProject ? projectBots : enabled).length &&
+                        <p className="warning">暂无在岗同事，请在卡片视图启用同事或编辑项目团队。</p>}
+                      <OfficeView key={officeProject?.id || "all"} bots={officeProject ? members : bots} tasks={tasks}
+                        projectId={officeProject?.id} selectedBotId={selectedOfficeBotId} onSelectBot={handleSelectOfficeBot}/>
+                    </>}
+                    {view === "team" && rosterError && !bots.length && <p role="alert">{rosterError}</p>}
                     {view === "team" && (
                       <Team
                         {...subCommon}
+                        onOffice={openOffice}
                         onOpenEnvSetup={() => setEnvSetupOpen(true)}
                       />
                     )}
@@ -2856,6 +2920,10 @@ export function Desk(props: Props) {
               )}
             </section>
           </>
+        ) : office && !officeProject ? (
+          <OfficeRosterPanel data={data} selected={selectedOfficeBotId} clear={() => setSelectedOfficeBotId("")}
+            enter={p => { selectProject(p, true); setSelectedOfficeBotId(selectedOfficeBotId); }}
+            add={addProject} />
         ) : project ? (
           <ProjectPanel data={data} project={project} edit={() => setEditing(project.id)} run={run}
             selected={selectedOfficeBotId} select={handleSelectOfficeBot} assign={assignBotTask} visit={visitTask}

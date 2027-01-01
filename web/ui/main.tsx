@@ -11,6 +11,7 @@ const subviews: Exclude<View, "desk">[] = [
   "tasks",
   "stream",
   "team",
+  "office",
   "memory",
   "market",
 ];

@@ -877,6 +877,12 @@ export function resolveBotAccess(bot: BotProfile | undefined, project: ProjectRe
   return { backend, readOnly };
 }
 
+// Rank only candidates that have already passed capability, credit and permission checks.
+export function projectPriority(botId: string, project?: ProjectRecord) {
+  if (project?.members.find(m => m.botId === botId)?.reserve) return -1;
+  return project?.leadBotId === botId ? 1 : 0;
+}
+
 export interface ScoreMatchInput {
   readonly project?: ProjectRecord;
   readonly implementation?: boolean;
@@ -965,7 +971,9 @@ export function scoreAndSelectBot(input: ScoreMatchInput): BotMatchResult {
     };
   }
 
-  scored.sort((a, b) => b.totalScore - a.totalScore);
+  const team = input.taskType === "team-collab" ? input.project ?? getExecutionContext()?.project : undefined;
+  scored.sort((a, b) => projectPriority(b.botId, team) - projectPriority(a.botId, team) ||
+    b.totalScore - a.totalScore);
   const top = scored[0];
   const chosen = pool.find((b) => b.id === top.botId) ?? null;
 

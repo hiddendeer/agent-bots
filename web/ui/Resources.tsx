@@ -34,7 +34,7 @@ import {
   resolveBotAvatarUrl,
   resolvePresetAvatarBySeed,
 } from "./avatars";
-import { resolveBotOfficeStatus } from "./OfficeView";
+import { OfficeTabs, resolveBotOfficeStatus } from "./OfficeView";
 
 type Props = {
   data: Data;
@@ -968,7 +968,9 @@ export function Team({
   busy,
   open,
   onOpenEnvSetup,
+  onOffice,
 }: Props & {
+  onOffice: () => void;
   onOpenEnvSetup?: () => void;
 }) {
   const [edit, set] = useState<Bot | null>();
@@ -993,6 +995,7 @@ export function Team({
             </p>
         </div>
         <div className="team-heading-ops">
+          <OfficeTabs office={false} toggle={onOffice} />
           {onOpenEnvSetup && (
             <Action
               icon={<SlidersHorizontal size={14} />}

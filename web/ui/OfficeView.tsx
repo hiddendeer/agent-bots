@@ -260,14 +260,14 @@ function SeatedPerson({
       className={cls}
       role="button"
       tabIndex={0}
-      aria-label={`${bot.name}，${status.label}${status.task ? `，当前任务：${status.taskText}` : ""}`}
+      aria-label={`${bot.name}，${status.bubble || status.label}${status.task ? `，当前任务：${status.taskText}` : ""}`}
       aria-pressed={selected}
       transform={`translate(${x},${y})`}
       onClick={onSelect}
       onKeyDown={(e) => handleKey(e, onSelect)}
     >
       <title>
-        {bot.name} · {status.label}
+        {bot.name} · {status.bubble || status.label}
         {status.task ? ` · ${status.taskText}` : ""} · 信用 {bot.creditScore}
       </title>
 
@@ -758,6 +758,13 @@ export function botPermissionInfo(bot: Bot): {
   return { writable: false, label: "只读 · 不改代码" };
 }
 
+export function OfficeTabs({ office, toggle }: { office: boolean; toggle: () => void }) {
+  return <div className="team-view-toggle" role="group" aria-label="AI 同事视图切换">
+    <button type="button" className={office ? "on" : ""} aria-pressed={office} onClick={office ? undefined : toggle}>办公室视图</button>
+    <button type="button" className={!office ? "on" : ""} aria-pressed={!office} onClick={office ? toggle : undefined}>卡片视图</button>
+  </div>;
+}
+
 export function OfficeView({
   projectId,
   bots,
@@ -780,7 +787,7 @@ export function OfficeView({
 
   return (
     <div className="office-floors">
-      <p className="team-subhead" title={roster(bots).hint}>{roster(bots).label} · {summarizeWorkspacePulse(tasks, bots, tasks.filter(t => t.projectId === projectId && t.status === "IN_REVIEW").length, projectId)}</p>
+      <p className="team-subhead" title={roster(bots).hint}>{roster(bots).label} · {summarizeWorkspacePulse(tasks, bots, tasks.filter(t => (!projectId || t.projectId === projectId) && t.status === "IN_REVIEW").length, projectId)}</p>
       {floors.map(({ spec, bots: members }) => {
         // 3F 可保留一位空闲验收同事在走廊走动巡逻；有真实任务时自动回工位
         let walkerBot: Bot | undefined;

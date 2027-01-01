@@ -9,6 +9,7 @@ import { ACP_PRESETS, listBots, type BotBackendConfig } from "./bot-store.ts";
 export interface ProjectMember {
   botId: string;
   roleInProject?: string;
+  reserve?: boolean;
   permission: "read-only" | "read-write";
   acpOverride?: BotBackendConfig;
 }
@@ -19,6 +20,7 @@ export interface ProjectRecord {
   isEmpty?: boolean;
   git: { isGitRepo: boolean; repoRoot?: string; branch?: string; remoteUrl?: string };
   ownerName?: string;
+  leadBotId?: string;
   members: ProjectMember[];
   defaultMode?: string;
   createdAt: string;
@@ -159,12 +161,16 @@ function validateMembers(raw: unknown, previous: ProjectMember[]): ProjectMember
   if (!Array.isArray(raw)) throw new Error("团队格式错误");
   const bots = new Set([...listBots().map(b => b.id), ...previous.map(m => m.botId)]);
   const seen = new Set<string>();
-  return raw.map(({ botId, permission, roleInProject, acpOverride }) => {
+  return raw.map(({ botId, permission, roleInProject, reserve, acpOverride }) => {
     if (!bots.has(botId) || seen.has(botId) || !["read-only", "read-write"].includes(permission)) {
       throw new Error("项目成员无效、重复或缺少权限");
     }
     seen.add(botId);
-    const member: ProjectMember = { botId, permission, roleInProject: roleInProject?.trim() };
+    if (roleInProject != null && (typeof roleInProject !== "string" || roleInProject.length > 120)) {
+      throw new Error("项目职责应为 120 字以内的文字");
+    }
+    const member: ProjectMember = { botId, permission, roleInProject: roleInProject?.trim() || undefined };
+    if (reserve === true) member.reserve = true;
     if (acpOverride) {
       const preset = ACP_PRESETS.find(p => p.id === acpOverride.preset);
       if (acpOverride.type === "pi-sdk") member.acpOverride = { type: "pi-sdk" };
@@ -190,6 +196,15 @@ export function changeProject(id: string, patch: Record<string, unknown> | null)
   }
   if (typeof patch.ownerName === "string") project.ownerName = patch.ownerName.trim();
   if (patch.members !== undefined) project.members = validateMembers(patch.members, project.members);
+  if (patch.leadBotId !== undefined) {
+    if (typeof patch.leadBotId !== "string" || (patch.leadBotId &&
+        !project.members.some(m => m.botId === patch.leadBotId && !m.reserve))) {
+      throw new Error("优先领队必须是项目常驻成员");
+    }
+    project.leadBotId = patch.leadBotId || undefined;
+  } else if (!project.members.some(m => m.botId === project.leadBotId && !m.reserve)) {
+    project.leadBotId = undefined;
+  }
   project.updatedAt = new Date().toISOString();
   save(records);
   return project;

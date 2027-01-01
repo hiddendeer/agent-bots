@@ -127,6 +127,20 @@ func TestProjectSnapshotAndPickerAuth(t *testing.T) {
 	}
 }
 
+func TestOfficeRosterInitialization(t *testing.T) {
+	root := t.TempDir()
+	for _, mode := range []BackendMode{BackendGoHybrid, BackendGoOnly} {
+		s := &Server{cfg: Config{BackendMode: mode}, reader: NewRuntimeReader(root)}
+		for _, path := range []string{"/api/bots", "/api/bots?initialize=1"} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			wantSnapshot := mode == BackendGoOnly || path == "/api/bots"
+			if s.handleReadOnlySnapshotRoute(httptest.NewRecorder(), req, req.URL.Path) != wantSnapshot {
+				t.Fatalf("unexpected roster routing for %s %s", mode, path)
+			}
+		}
+	}
+}
+
 func TestGoOnlyAuthDegradeAndDurableTaskGet(t *testing.T) {
 	stateDir := t.TempDir()
 	root := t.TempDir()

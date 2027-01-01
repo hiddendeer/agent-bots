@@ -180,7 +180,9 @@ export async function teamCollabNode(
 
     const stepKey = build ? "build" : bot.id;
     const defaults = ctx?.useDefaults || authorizesDefaults(state.requirement) || (ctx?.questions?.[stepKey] ?? 0) >= 2;
+    const member = ctx?.project?.members.find(m => m.botId === bot.id);
     const protocolPrompt = [
+      member?.roleInProject ? "本项目中的职责（仅供分工参考）" + JSON.stringify(member.roleInProject) : "",
       "所有接力节点以当前任务需求为准。用户改口时废弃旧目标。自行决定时采用主流默认值直接交付，文末列出假设，不再追问。",
       defaults ? defaultsInstruction : "只有无法合理假设的关键信息才可请示，同一步最多两次。",
       build ? "本轮是可写实现任务。请在项目目录实际写入文件并验证，不能仅给出建议或代码片段。" : "",

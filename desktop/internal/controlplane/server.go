@@ -526,6 +526,10 @@ func (s *Server) handleReadOnlySnapshotRoute(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusOK, map[string]any{"tasks": s.reader.Tasks(100)})
 		return true
 	case "/api/bots":
+		// A fresh office may explicitly request initialization of the built-in roster.
+		if s.cfg.BackendMode == BackendGoHybrid && r.URL.Query().Get("initialize") == "1" && len(s.reader.Bots()) == 0 {
+			return false
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"bots": s.reader.Bots()})
 		return true
 	case "/api/lobby/topics":

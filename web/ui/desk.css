@@ -490,6 +490,7 @@
 /* 空态与小队近况（原型 v5：740px 列宽 + 无框分割线快捷项） */
 .d-empty {width:100%;margin:0 auto;display:flex;flex-direction:column}
 .d-empty.p-first {width:min(480px,90%);margin:auto;padding:32px;align-items:flex-start;border:1px solid var(--line);border-radius:18px}
+.p-first .link {margin-top:14px;font-size:14px;color:var(--accent)}
 .p-first .d-primary {margin-top:22px;padding:10px 18px;border-radius:20px}
 .d-empty h1 {font-size:23px;font-weight:600;line-height:1.35;letter-spacing:-0.45px;margin:0}
 .d-empty-status {margin:8px 0 0;font-size:15px;color:#6b6b6b;line-height:1.6}
@@ -851,6 +852,7 @@
 .p-edit input:not([type=checkbox]),.p-edit select,.form-field select {border:1px solid #dedede;border-radius:9px;padding:8px 10px;min-width:0;background:white}
 .p-edit input:not([type=checkbox]) {flex:1}
 .p-row {display:grid;grid-template-columns:2fr 1fr 1.5fr;align-items:center;gap:8px}
+.p-assignment {grid-column:1/-1;display:flex;gap:14px;padding-left:24px;margin-bottom:6px}
 .p-row input[type=checkbox] {width:16px;height:16px;flex:none}
 .p-legacy {display:grid;gap:6px;min-width:0}
 .p-legacy > button {text-align:left;overflow-wrap:anywhere;padding:8px 10px;border-radius:7px;background:#faf9f7}

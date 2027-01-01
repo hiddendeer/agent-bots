@@ -9,6 +9,7 @@ import {
   getCreditTier,
   getCreditTierLabel,
   eligibleMember,
+  projectPriority,
   listBots,
   scoreAndSelectBot,
 } from "./bot-store.ts";
@@ -90,11 +91,14 @@ function parseJsonObject(text: string): Record<string, unknown> {
 }
 
 function buildRosterSummary(bots: readonly BotProfile[]): string {
+  const project = getExecutionContext()?.project;
   return bots
     .map((b, idx) => {
+      const member = project?.members.find(m => m.botId === b.id);
+      const duty = member ? JSON.stringify({ 项目职责: member.roleInProject, 候补: !!member.reserve, 优先领队: b.id === project?.leadBotId }) : "";
       const tierLabel = getCreditTierLabel(getCreditTier(b.creditScore));
       const leadFlag = canLeadByCredit(b.creditScore) ? "可任领队" : "观察期·禁任领队";
-      return `${idx + 1}. id="${b.id}" | 名称="${b.name}" | 信用分=${b.creditScore}（${tierLabel}，${leadFlag}） | 能力简介="${b.description}" | 不擅长边界="${b.antiScope}"`;
+      return `${idx + 1}. id="${b.id}" | 名称="${b.name}" | 信用分=${b.creditScore}（${tierLabel}，${leadFlag}） | 能力简介="${b.description}" | 不擅长边界="${b.antiScope}" ${duty}`;
     })
     .join("\n");
 }
@@ -195,6 +199,7 @@ export async function dispatchWithBlackboardAdmin(
     `## 本次小队人数上限\n最多 **${input.maxMembers}** 名 Bot。`,
     "",
     `## 当前可用 Bot 花名册（共 ${availableBots.length} 名）`,
+    "满足能力和权限要求时优先使用常驻成员和优先领队，能力不足时可邀请本项目候补。职责仅描述分工，不改变工具权限。",
     buildRosterSummary(availableBots),
   ].join("\n");
 
@@ -298,14 +303,17 @@ export async function dispatchWithBlackboardAdmin(
       };
     }
 
-    const requestedEligible = eligibleLeads.find((m) => m.bot.id === requestedLead)?.bot;
+    const project = getExecutionContext()?.project;
+    const preferred = Math.max(...eligibleLeads.map(m => projectPriority(m.bot.id, project)));
+    const candidates = eligibleLeads.filter(m => projectPriority(m.bot.id, project) === preferred);
+    const requestedEligible = candidates.find((m) => m.bot.id === requestedLead)?.bot;
     const leadBot =
       requestedEligible ??
-      [...eligibleLeads].sort((a, b) => b.bot.creditScore - a.bot.creditScore)[0].bot;
+      [...candidates].sort((a, b) => b.bot.creditScore - a.bot.creditScore)[0].bot;
 
     const leadGuardNote =
       requestedLead && requestedLead !== leadBot.id
-        ? `（原提议领队处于观察期，系统已自动改任信用达标的 ${leadBot.name}[${leadBot.creditScore}分] 为领队）`
+        ? `（按项目分工与信用条件改任 ${leadBot.name}[${leadBot.creditScore}分] 为领队）`
         : "";
 
     return {

@@ -1,5 +1,5 @@
 ﻿import { expect, test } from "bun:test";
-import { summarizeWorkspacePulse } from "../ui/squads";
+import { resolveBotOfficeStatus, summarizeWorkspacePulse } from "../ui/squads";
 import type { Bot, Task } from "../ui/data";
 
 const bots = [{ id: "coder", enabled: true }] as Bot[];
@@ -18,4 +18,14 @@ test("assigned decisions count people once without counting their tasks twice", 
   expect(summarizeWorkspacePulse([review, work], bots, 1)).toBe("1 位等你决策");
   expect(summarizeWorkspacePulse([review, { ...review, taskId: "second" }], bots, 2)).toBe("1 位等你决策");
   expect(summarizeWorkspacePulse([review, ask], bots, 2)).toBe("1 位等你决策 · 1 项等你决策");
+});
+test("office scopes handoffs and hides private cross-project task details", () => {
+  const foreign = { ...work, title: "Alpha only" };
+  const other = resolveBotOfficeStatus(bots[0], [foreign], "b");
+  expect(other.task).toBeUndefined();
+  expect(other.taskText).toBe("正在其他项目忙碌");
+  const decision = { ...foreign, status: "IN_REVIEW" } as Task;
+  expect(resolveBotOfficeStatus(bots[0], [decision], "b").isDecision).toBe(false);
+  const local = { ...work, taskId: "mine", projectId: "b" };
+  expect(resolveBotOfficeStatus(bots[0], [decision, local], "b").task).toBe(local);
 });

@@ -317,17 +317,20 @@ function involvesBot(t: Task, bot: Bot) {
 }
 
 export function resolveBotOfficeStatus(bot: Bot, tasks: Task[], projectId?: string): BotOfficeStatus {
-  const involved = bot.enabled ? tasks.filter(t => involvesBot(t, bot)) : [];
+  const active = bot.enabled ? tasks.filter(t => t.status in workLabels && involvesBot(t, bot)) : [];
+  // A decision in another project must not mask this project's active handoff.
+  const local = projectId ? active.filter(t => t.projectId === projectId) : active;
+  const involved = local.length ? local : active;
   for (const status of Object.keys(workLabels) as (keyof typeof workLabels)[]) {
     const candidates = involved.filter(t => t.status === status).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
-    const task = candidates.find(t => t.projectId === projectId) || candidates[0];
+    const task = candidates[0];
     if (!task) continue;
     const other = !!projectId && task.projectId !== projectId;
     const isDecision = status === "IN_REVIEW";
     const label = workLabels[status];
     const bubble = other ? (status === "RUNNING" ? "正在其他项目忙碌" : "其他项目" + label) : label;
     return { state: isDecision || status === "PAUSED_INFRA" ? "wait" : "work",
-      label, bubble, taskText: other ? bubble : title(task), task: other ? undefined : task, isDecision, disabled: false };
+      label, bubble, taskText: other ? bubble : title(task), task: other ? undefined : task, isDecision: isDecision && !other, disabled: false };
   }
   const label = bot.enabled ? "空闲" : "已停用";
   return { state: "idle", label, taskText: label, bubble: "", isDecision: false, disabled: !bot.enabled };

@@ -5,8 +5,8 @@ import { api, checkResponse, type Bot, type Data, type Project, type ProjectMemb
 import { Modal, FaceAvatarImg } from "./kit";
 import { resolveBotAvatarUrl } from "./avatars";
 import { DEFAULT_ACP_PRESETS, roles } from "./Resources";
-import { resolveBotOfficeStatus } from "./OfficeView";
-import { summarizeWorkspacePulse, loadRecord, SQUAD_PROJECTS_KEY, PROJECT_REPOS_KEY } from "./squads";
+import { extractBotLiveSnippet, resolveBotOfficeStatus } from "./OfficeView";
+import { projectLabel, summarizeWorkspacePulse, loadRecord, SQUAD_PROJECTS_KEY, PROJECT_REPOS_KEY } from "./squads";
 
 const migrated = "pi-workbench-projects-migrated";
 export function legacyRoots(root?: string, projects: Project[] = []) {
@@ -162,6 +162,30 @@ export function Growth({ data, bot }: { data: Data; bot: Bot }) {
     {bot.creditScore < 90 && <em>{bot.creditScore < 70 ? " 受限" : " 观察"}</em>}</span>;
 }
 
+export function OfficeRosterPanel({ data, selected, clear, enter, add }: {
+  data: Data; selected: string; clear: () => void; enter: (project: Project) => void; add: () => void;
+}) {
+  const bot = data.bots.find(b => b.id === selected && b.enabled);
+  const teams = data.projects.filter(p => !bot || p.members.some(m => m.botId === bot.id));
+  return <section className="d-rsec">
+    {bot ? <>
+      <button className="d-rsec-link" onClick={clear}>‹ 返回团队概览</button>
+      <div className="p-person">
+        <FaceAvatarImg src={resolveBotAvatarUrl(bot)} fallback={bot.name[0]} />
+        <span><strong>{bot.name}</strong><small>{roles[bot.role]} · {resolveBotOfficeStatus(bot, data.tasks).label}</small>
+          <Growth data={data} bot={bot}/></span>
+      </div>
+      <p>{bot.description}</p>
+      <p>信用 {bot.creditScore} 分 · 已完成 {bot.stats.completed} 项</p>
+    </> : <p>点击楼层中的同事，查看能力、信用和成长记录。</p>}
+    <div className="d-rsec-head">{bot ? "选择所属项目后派活" : "项目办公室"}</div>
+    {teams.map(p => <button className="d-rsec-link" key={p.id} title={p.rootPath}
+      onClick={() => enter(p)}>{projectLabel(p, data.projects)}</button>)}
+    {!data.projects.length ? <button className="d-rsec-cta" disabled={data.backendMode === "go-only"} onClick={add}>关联本地项目</button>
+      : !teams.length && <p>该同事还未加入项目，请选择项目并编辑团队。</p>}
+  </section>;
+}
+
 export function ProjectPanel({ project, data, edit, select, selected, assign, history, memory, visit, run }: {
   project: Project; data: Data; edit: () => void; select: (id: string) => void;
   selected: string; assign: (bot: Bot) => void; history: () => void; memory: () => void;
@@ -173,16 +197,26 @@ export function ProjectPanel({ project, data, edit, select, selected, assign, hi
   const locked = data.backendMode === "go-only";
   const person = data.bots.find(b => b.id === selected && project.members.some(m => m.botId === b.id));
   const status = person && resolveBotOfficeStatus(person, data.tasks, project.id);
-  const identity = (bot: Bot, member: ProjectMember) => <>
-    <FaceAvatarImg src={resolveBotAvatarUrl(bot)} fallback={bot.name[0]} />
-    <span><strong>{bot.name}</strong><small>{member.roleInProject || roles[bot.role]} · {member.permission === "read-write" ? "可写" : "只读"} · {resolveBotOfficeStatus(bot, data.tasks, project.id).label}</small>
-    <Growth data={data} bot={bot} /></span>
-  </>;
-  if (person && status) return <section className="d-rsec">
+  const member = project.members.find(m => m.botId === person?.id);
+  const engine = member?.acpOverride ?? person?.backend;
+  const identity = (bot: Bot, member: ProjectMember) => {
+    const state = resolveBotOfficeStatus(bot, data.tasks, project.id);
+    return <>
+      <FaceAvatarImg src={resolveBotAvatarUrl(bot)} fallback={bot.name[0]} />
+      <span><strong>{bot.name}</strong><small>{project.leadBotId === bot.id ? "优先领队 · " : member.reserve ? "候补 · " : ""}{member.roleInProject || roles[bot.role]} · {member.permission === "read-write" ? "可写" : "只读"} · {state.bubble || state.label}</small>
+      <Growth data={data} bot={bot} /></span>
+    </>;
+  };
+  if (person && status && member) return <section className="d-rsec">
     <button className="d-rsec-link" onClick={() => select("")}>‹ 返回项目概览</button>
-    <div className="p-person">{identity(person, project.members.find(m => m.botId === person.id)!)}</div>
-    <p>{person.description}</p><p>信用 {person.creditScore} 分 · {status.label}</p>
-    {status.task ? <button className="d-rsec-link" onClick={() => visit(status.task!)}>{status.taskText}</button> : <p>{status.taskText}</p>}
+    <div className="p-person">{identity(person, member)}</div>
+    <p>{person.description}</p>
+    <p>{project.name} · {engine?.type === "acp-stdio" ? engine.preset || "本地 ACP" : "Pi SDK"}</p>
+    <p>信用 {person.creditScore} 分 · 已完成 {person.stats.completed} 项</p>
+    {status.task ? <button className="d-rsec-link" onClick={() => visit(status.task!)}>
+      {status.isDecision ? "去决策" : "查看任务"} · {status.taskText}</button> : <p>{status.taskText}</p>}
+    {status.state === "work" && extractBotLiveSnippet(status) &&
+      <p className="office-live-snippet">实时进展 · {extractBotLiveSnippet(status)}</p>}
     <button className="d-rsec-cta" disabled={locked || !person.enabled} onClick={() => assign(person)}>向 TA 派活</button>
   </section>;
   const editLink = <button className="d-rsec-link" disabled={locked} onClick={edit}><Pencil size={12}/> 编辑</button>;
@@ -227,11 +261,15 @@ export function ProjectEditor({ data, project, run, busy, close, removed }: {
   data: Data; project: Project; run: Run; busy: boolean; close: () => void; removed: () => void;
 }) {
   const [members, set] = useState(project.members);
+  const [lead, setLead] = useState(project.leadBotId || "");
+  const leaders = data.bots.filter(b => b.enabled && b.creditScore >= 90 && b.supportedTaskTypes.includes("team-collab")
+    && members.some(m => m.botId === b.id && !m.reserve));
+  const leadBotId = leaders.some(b => b.id === lead) ? lead : "";
   const presets = data.acpPresets.length ? data.acpPresets : DEFAULT_ACP_PRESETS;
   const patch = (id: string, value: Partial<ProjectMember>) => set(ms => ms.map(m => m.botId === id ? {...m, ...value} : m));
   const apply = (info: FormData) => void run(async () => {
     const result = await api<{projects: Project[]}>("projects/" + project.id,
-      {name:info.get("name"), ownerName:info.get("owner"), members}, "PATCH");
+      {name:info.get("name"), ownerName:info.get("owner"), leadBotId, members}, "PATCH");
     data.setProjects(result.projects);
     close();
   }, "项目已保存");
@@ -241,6 +279,13 @@ export function ProjectEditor({ data, project, run, busy, close, removed }: {
       <label>负责人<input name="owner" defaultValue={project.ownerName}/></label>
       <small>{project.rootPath}</small>
       <h3>项目团队</h3>
+      <label>协作优先领队
+        <select value={leadBotId} onChange={e => setLead(e.target.value)}>
+          <option value="">自动选择</option>
+          {leaders.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+        </select>
+      </label>
+      <small>自由协作优先安排合适的常驻成员，缺少相应能力时可调用项目内候补。指定派活和权限限制优先。</small>
       {data.bots.map(bot => {
         const member = members.find(m => m.botId === bot.id);
         return <div key={bot.id} className="p-row">
@@ -257,6 +302,12 @@ export function ProjectEditor({ data, project, run, busy, close, removed }: {
               <option value="">沿用全局引擎</option><option value="pi-sdk">Pi SDK</option>
               {presets.map(p => <option value={p.id} key={p.id}>{p.label}</option>)}
             </select>
+            <div className="p-assignment">
+              <input aria-label={bot.name+"项目职责"} maxLength={120} placeholder="项目职责（可选）"
+                value={member.roleInProject || ""} onChange={e => patch(bot.id,{roleInProject:e.target.value})}/>
+              <label><input type="checkbox" aria-label={bot.name+"候补"} checked={!!member.reserve}
+                onChange={e => patch(bot.id,{reserve:e.target.checked})}/>候补</label>
+            </div>
           </>}
         </div>;
       })}

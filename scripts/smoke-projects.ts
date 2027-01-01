@@ -84,6 +84,22 @@ try {
   assert.equal(store.listProjects(true).find(p => p.id === A.id)?.isEmpty, true);
   writeFileSync(join(a, "sample.txt"), "existing");
   assert.equal(store.listProjects(true).find(p => p.id === A.id)?.isEmpty, false);
+  const lead = "bot-qa-designer";
+  const preferred = store.changeProject(A.id, {
+    leadBotId: lead, members: A.members.map(m => ({ ...m, reserve: m.botId === "bot-coder",
+      roleInProject: m.botId === lead ? " 验收标准 " : "" })),
+  })!;
+  assert.equal(store.requireProject(A.id).members.find(m => m.botId === lead)?.roleInProject, "验收标准");
+  assert.throws(() => store.changeProject(A.id, { leadBotId: "outsider" }), /常驻/);
+  assert.throws(() => store.changeProject(A.id, { leadBotId: "bot-coder" }), /常驻/);
+  assert.equal(bots.scoreAndSelectBot({ project: preferred, taskType: "team-collab" }).chosen?.id, lead);
+  assert.equal(bots.scoreAndSelectBot({ project: preferred, taskType: "team-collab", implementation: true }).chosen?.id, "bot-coder");
+  await runWithExecutionContext({ taskId: "named", project: preferred, targetBotId: "bot-reviewer" }, async () => {
+    assert.equal(bots.scoreAndSelectBot({ taskType: "team-collab" }).chosen?.id, "bot-reviewer");
+  });
+  assert.equal(store.requireProject(B.id).leadBotId, undefined);
+  assert.equal(store.changeProject(A.id, { members: A.members.filter(m => m.botId !== lead) })?.leadBotId, undefined);
+  console.log("PASS project duty, preferred lead, reserve, explicit target and capability checks");
   const restricted = store.changeProject(A.id, {
     members: A.members.map(m => ({ ...m, permission: "read-only" })),
   })!;
