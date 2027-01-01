@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { CircleCheck, CircleX, FolderOpen, RefreshCw, ShieldCheck, Wrench } from "lucide-react";
-import { api, engineStatus, useEngineDetection, urlId, type Bot, type Data, type Run } from "./data";
+import { CircleCheck, CircleX, RefreshCw, ShieldCheck, Wrench } from "lucide-react";
+import { api, engineStatus, useEngineDetection, urlId, type Data, type Run } from "./data";
 import { Action, Modal } from "./kit";
 
 interface EngineChoice {
@@ -67,19 +67,15 @@ const DEFAULT_CHOICES: readonly EngineChoice[] = [
 
 export function EnvSetupModal({
   data,
-  currentProjectDir,
   busy,
   readOnly,
   run,
-  onSaveProjectDir,
   close,
 }: {
   data: Data;
-  currentProjectDir: string;
   busy: boolean;
   readOnly: boolean;
   run: Run;
-  onSaveProjectDir: (dir: string) => void;
   close: () => void;
 }) {
   const { engines, checking, error, refresh } = useEngineDetection(true);
@@ -94,7 +90,6 @@ export function EnvSetupModal({
   const detectedChoice = engines.find(e => e.id === selectedId);
   const command = override?.command ?? detectedChoice?.command ?? choice.command;
   const argsText = override?.args ?? (detectedChoice?.args ?? choice.args).join(" ");
-  const [projectDir, setProjectDir] = useState(currentProjectDir);
   const [probeState, setProbeState] = useState<"idle" | "pending" | "ok" | "err">("idle");
   const [probeMsg, setProbeMsg] = useState("");
 
@@ -105,6 +100,9 @@ export function EnvSetupModal({
   const writeBots = enabledBots.filter((b) =>
     b.tools.some((t) => t === "edit" || t === "write" || t === "bash"),
   );
+
+  const applicable = choice.builtin ? enabledBots : writeBots;
+  const developers = applicable.filter(b => ["coder", "verifier", "reviewer"].includes(b.role));
 
   function selectEngine(id: string) {
     setSelected(id);
@@ -152,14 +150,8 @@ export function EnvSetupModal({
 
   function applyToBots(scope: "all" | "dev") {
     if (readOnly) return;
-    const targets: Bot[] =
-      scope === "dev"
-        ? enabledBots.filter((b) =>
-            ["coder", "verifier", "reviewer"].includes(b.role),
-          )
-        : enabledBots;
+    const targets = scope === "dev" ? developers : applicable;
     if (!targets.length) return;
-    const trimmedDir = projectDir.trim();
     if (!choice.builtin && !command.trim()) {
       setProbeState("err");
       setProbeMsg("请先填写启动命令");
@@ -167,16 +159,15 @@ export function EnvSetupModal({
     }
     const backend = buildBackendPayload();
     void run(async () => {
-      if (trimmedDir) onSaveProjectDir(trimmedDir);
       for (const b of targets) {
         await api("bots/" + urlId(b.id), { backend }, "PATCH");
       }
       close();
-    }, `已将 ${targets.length} 位同事切换为「${choice.label}」${trimmedDir ? "并绑定项目" : ""}`);
+    }, `已将 ${targets.length} 位同事切换为「${choice.label}」`);
   }
 
   return (
-    <Modal title="本机工作环境（ACP · 项目）" wide close={close}>
+    <Modal title="本机工作环境（ACP）" wide close={close}>
       <div className="env-modal-body">
         <section className="env-sec" aria-label="第一步：选择本机执行引擎">
           <div className="env-sec-head">
@@ -253,26 +244,14 @@ export function EnvSetupModal({
           )}
         </section>
 
-        <section className="env-sec" aria-label="第二步：关联本地项目">
-          <div className="env-sec-head">
-            <strong>2. 关联默认项目目录</strong>
-          </div>
-          <label className="env-dir-field">
-            <FolderOpen size={15} aria-hidden="true" />
-            <input
-              type="text"
-              placeholder="例如：E:\projects\my-repo"
-              value={projectDir}
-              onChange={(e) => setProjectDir(e.target.value)}
-            />
-          </label>
-          <p className="env-note">保存后会设为各小队的默认工作目录，派活时仍可随时切换其他目录。</p>
-        </section>
 
         <section className="env-sec" aria-label="权限边界说明">
           <div className="env-sec-head">
-            <strong>3. 同事权限边界</strong>
+            <strong>2. 同事权限边界</strong>
           </div>
+          {!choice.builtin && readonlyBots.length > 0 && (
+            <p>仅应用到可写同事，跳过以下 {readonlyBots.length} 位只读同事，保留原引擎。只读任务请使用 Pi SDK。</p>
+          )}
           <div className="env-perm-list">
             <div className="env-perm-row">
               <ShieldCheck size={15} className="env-perm-ic ro" aria-hidden="true" />
@@ -298,32 +277,18 @@ export function EnvSetupModal({
         )}
 
         <div className="actions env-actions">
-          <button
-            type="button"
-            className="team-text-btn mr-auto"
-            onClick={() => {
-              const trimmed = projectDir.trim();
-              if (trimmed) {
-                onSaveProjectDir(trimmed);
-                close();
-              }
-            }}
-            disabled={!projectDir.trim()}
-          >
-            仅保存项目目录
-          </button>
           <Action
-            disabled={busy || checking || readOnly || !enabledBots.length}
+            disabled={busy || checking || readOnly || !developers.length}
             onClick={() => applyToBots("dev")}
           >
-            仅应用到研发同事
+            {choice.builtin ? "仅应用到研发同事" : "应用到可写研发同事"}
           </Action>
           <Action
             primary
-            disabled={busy || checking || readOnly || !enabledBots.length}
+            disabled={busy || checking || readOnly || !applicable.length}
             onClick={() => applyToBots("all")}
           >
-            应用到全部启用同事
+            {choice.builtin ? "应用到全部启用同事" : "应用到全部可写同事"}
           </Action>
         </div>
       </div>

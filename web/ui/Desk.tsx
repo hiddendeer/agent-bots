@@ -25,6 +25,11 @@ import {
   Ellipsis,
   FileText,
   FolderOpen,
+  FolderPlus,
+  Folder,
+  Import,
+  Pencil,
+  Unlink,
   Gauge,
   GitBranch,
   Inbox,
@@ -62,46 +67,45 @@ import {
   type Task,
 } from "./data";
 import { DesktopDoctor } from "./DesktopDoctor";
+import type { Project } from "./data";
+import { ProjectPanel, ProjectEditor, ProjectMenu, ProjectForm, desktopFolder, removeProject, legacyRoots, finishMigration } from "./Projects";
+import { OfficeView } from "./OfficeView";
 import { Avatar, FaceAvatarImg, Modal, Select } from "./kit";
 import { PRESET_AVATAR_MAP, resolveBotAvatarUrl } from "./avatars";
-import { Board } from "./Tasks";
+import { ArbitrationActions, Board } from "./Tasks";
 import { MainChat } from "./Lobby";
-import { BotForm, Market, Memory, roles as botRoleLabels, Stream, Team } from "./Resources";
+import { BotForm, Market, Memory, Stream, Team } from "./Resources";
 import {
-  botPermissionInfo,
-  extractBotLiveSnippet,
   resolveBotOfficeStatus,
 } from "./OfficeView";
 import { EnvSetupModal } from "./EnvSetupModal";
 import {
-  PROJECT_REPOS_KEY,
-  SQUAD_PROJECTS_KEY,
   avatarToneIndex,
   botShortName,
   deriveSquads,
   humanizeIssue,
+  hasWriter,
+  projectLabel,
+  defaultProject,
+  roster,
+  readableStep,
+  acceptancePreview,
   inferTaskSquad,
   isArbitrationTask,
   isDecisionTask,
   isPseudoWorkSummary,
-  loadRecord,
   middleEllipsisPath,
   projectName,
-  saveRecord,
   sortActiveTasks,
   sortRunningTasks,
-  summarizeSquadEngines,
-  summarizeSquadEnginesShort,
-  summarizeSquadStatus,
   summarizeTaskOneLiner,
   summarizeWorkspacePulse,
   taskDotTone,
   taskShortStatus,
-  type Squad,
 } from "./squads";
 
 export type View = "desk" | "tasks" | "stream" | "team" | "memory" | "market";
-type CenterMode = "chat" | "goal" | "task" | "approvals";
+type CenterMode = "chat" | "goal" | "task";
 
 const Markdown = lazy(() => import("./Markdown"));
 type ThreadProps = {
@@ -124,7 +128,6 @@ const viewTitles: Record<Exclude<View, "desk">, string> = {
   memory: "团队记忆",
   market: "同事市场",
 };
-const CUSTOM_DIR_VALUE = "__custom__";
 const LEFT_WIDTH_KEY = "pi-workbench-left-width";
 const RIGHT_COLLAPSED_KEY = "pi-workbench-right-collapsed";
 const DEFAULT_LEFT_WIDTH = 256;
@@ -281,12 +284,14 @@ const examples = [
   ["prd-review", "评审一份需求文档：列出风险、缺口与可验收标准"],
   ["code-and-verify", "修完一个 Bug：说明现象、复现步骤与预期结果，并独立验收"],
   ["rd-pipeline", "把需求拆成开发任务和测试用例"],
+  ["team-collab", "自由协作：共同完成一个目标"],
 ] as const;
 
 type CmdEntry = {
   id: string;
-  group: "小队" | "任务与历史" | "讨论话题" | "快捷入口";
+  group: "项目" | "任务与历史" | "讨论话题" | "快捷入口";
   label: string;
+  path?: string;
   meta?: string;
   tone?: string;
   disabled?: boolean;
@@ -296,13 +301,11 @@ type CmdEntry = {
 function Thread({
   task: t,
   data,
-  squads,
   busy,
   run,
   readDoc,
 }: ThreadProps & {
   task: Task;
-  squads: Squad[];
   readDoc: (doc: string[]) => void;
 }) {
   const [feedback, setFeedback] = useState<string>();
@@ -310,24 +313,17 @@ function Thread({
   const last = steps.at(-1);
   const botId = t.activeBotId || last?.botId || t.assignedBotId;
   const actorName = data.bots.find((b) => b.id === botId)?.name || "";
-  const sq = inferTaskSquad(t, squads);
+  const sq = data.projects.find(p => p.id === t.projectId);
   const subject = actorName || sq?.name || "团队";
   const arbitration = isArbitrationTask(t);
   const ready = t.status === "IN_REVIEW";
   const blocked = data.backendMode === "go-only" || busy;
-  const docs = documents(t);
+  const docs = arbitration ? [] : documents(t);
   const oneLiner = summarizeTaskOneLiner(t, actorName, sq?.name);
   const rawIssue = t.breakerReason || t.error || t.pausedReason;
-  const reqText = (t.requirement || "").replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim();
+  const reqText = (t.effectiveRequirement || t.requirement || "").replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim();
   const recentSteps = steps.slice(-2).reverse();
-  const latestDocPreview = docs.length
-    ? String(docs[0][1] || "")
-        .replace(/^#+\s*/gm, "")
-        .replace(/[*_`~>|]+/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 140)
-    : "";
+  const latestDocPreview = acceptancePreview(t);
   const botName = (id?: string) =>
     id ? data.bots.find((b) => b.id === id)?.name || id : "";
   const path = "tasks/" + urlId(t.taskId) + "/";
@@ -374,7 +370,7 @@ function Thread({
                   <button
                     type="button"
                     className="d-link"
-                    onClick={() => readDoc(["完整目标", t.requirement!])}
+                    onClick={() => readDoc(["完整目标", t.effectiveRequirement || t.requirement!])}
                   >
                     展开全文
                   </button>
@@ -412,7 +408,7 @@ function Thread({
                     <button
                       type="button"
                       className="d-fact-link"
-                      onClick={() => readDoc(["完整目标", t.requirement!])}
+                      onClick={() => readDoc(["完整目标", t.effectiveRequirement || t.requirement!])}
                     >
                       查看完整目标
                     </button>
@@ -444,8 +440,8 @@ function Thread({
               )}
               {latestDocPreview && (
                 <p className="d-fact-preview">
-                  重点摘录：{latestDocPreview}
-                  {String(docs[0][1] || "").length > 140 ? "…" : ""}
+                  重点摘录：{latestDocPreview.slice(0, 140)}
+                  {latestDocPreview.length > 140 ? "…" : ""}
                 </p>
               )}
             </dd>
@@ -462,7 +458,7 @@ function Thread({
                         </time>
                         <span>
                           {s.botId ? `${botName(s.botId)} · ` : ""}
-                          {s.title.replace(/人工仲裁/g, "人工决定")}
+                          {readableStep(s).title}
                         </span>
                       </li>
                     ))}
@@ -496,7 +492,7 @@ function Thread({
             />
           )}
           <div className="d-actions">
-            {feedback === undefined ? (
+            {arbitration ? <ArbitrationActions task={t} data={data} run={run} blocked={blocked} /> : feedback === undefined ? (
               <>
                 <button
                   type="button"
@@ -596,7 +592,7 @@ function Thread({
                       <span className={`handoff-tag ${m.action || "handoff"}`}>
                         {actionTag}
                       </span>
-                      {m.message && (
+                      {m.message && m.action !== "escalate" && m.action !== "breaker" && (
                         <span className="handoff-msg" title={m.message}>
                           {m.message}
                         </span>
@@ -608,6 +604,7 @@ function Thread({
             </div>
           )}
           {t.teamMessages?.map((m, i) => {
+            if (m.action === "escalate" || m.action === "breaker" || (ready && m.action === "complete")) return null;
             const msgBot = data.bots.find(
               (b) => b.id === m.fromBotId || b.name === m.fromBotName,
             );
@@ -646,9 +643,9 @@ function Thread({
       {(steps.length > 0 || !!rawIssue || !!t.requiredTags?.length) && (
         <details className="d-tech-details">
           <summary>查看执行明细（{steps.length} 条）</summary>
-          {rawIssue && (
+          {rawIssue && !arbitration && (
             <p className="d-tech-line">
-              原始诊断：{rawIssue}
+              原因：{humanizeIssue(rawIssue)}
             </p>
           )}
           {!!t.requiredTags?.length && (
@@ -656,13 +653,14 @@ function Thread({
               需求标签：{t.requiredTags.join(" / ")}
             </p>
           )}
-          {steps.map((s) => (
-            <p key={s.id} className="d-tech-line">
+          {steps.map((s) => {
+            const { title, detail } = readableStep(s);
+            return <p key={s.id} className="d-tech-line">
               {time(s.ts)} · {s.botId ? `${botName(s.botId)} · ` : ""}
-              {s.title} · {stepStatusLabel(s.status)}
-              {s.detail ? `\n${s.detail}` : ""}
-            </p>
-          ))}
+              {title} · {stepStatusLabel(s.status)}
+              {detail && detail !== rawIssue && `\n${detail}`}
+            </p>;
+          })}
         </details>
       )}
     </div>
@@ -670,31 +668,29 @@ function Thread({
 }
 
 function ApprovalQueue({
+  data,
   reviews,
   topics,
   bots,
-  squads,
+  projects,
   busy,
   readOnly,
   run,
   create,
   onOpenTask,
   onOpenTopic,
-  onShowLeft,
-  onShowRight,
 }: {
+  data: Data;
   reviews: Task[];
   topics: Room[];
   bots: Data["bots"];
-  squads: Squad[];
+  projects: Project[];
   busy: boolean;
   readOnly: boolean;
   run: Run;
   create: (draft: Draft) => void;
   onOpenTask: (t: Task) => void;
   onOpenTopic: (topicId: string) => void;
-  onShowLeft: () => void;
-  onShowRight: () => void;
 }) {
   const [rejectingId, setRejectingId] = useState("");
   const [feedbackMap, setFeedbackMap] = useState<Record<string, string>>({});
@@ -735,31 +731,6 @@ function ApprovalQueue({
 
   return (
     <>
-      <div className="d-top">
-        <button
-          type="button"
-          className="d-menu"
-          aria-label="导航"
-          onClick={onShowLeft}
-        >
-          <PanelLeft size={16} />
-        </button>
-        <strong>待我决策</strong>
-        <small className="d-top-sub">
-          {totalCount > 0 ? `${totalCount} 项待拍板` : "全部已处理"}
-        </small>
-        <div className="d-top-spacer" aria-hidden="true" />
-        <div className="d-top-actions">
-          <button
-            type="button"
-            className="d-info"
-            aria-label="决策概览"
-            onClick={onShowRight}
-          >
-            <PanelRight size={16} />
-          </button>
-        </div>
-      </div>
       <div className="d-feed">
         <div className="d-inner d-approvals-inner">
           {readOnly && (
@@ -781,7 +752,7 @@ function ApprovalQueue({
                 ) : (
                   <div className="d-approval-list">
                   {reviews.map((t) => {
-                    const sq = inferTaskSquad(t, squads);
+                    const sq = projects.find(p => p.id === t.projectId);
                     const last = t.steps?.at(-1);
                     const actorId = t.activeBotId || last?.botId || t.assignedBotId;
                     const actorName = bots.find((b) => b.id === actorId)?.name || "";
@@ -797,15 +768,13 @@ function ApprovalQueue({
                             <span className="d-status-pill">{taskShortStatus(t)}</span>
                           </div>
                           <div className="d-approval-source">
-                            {sq?.shortName ? `${sq.shortName} · ` : ""}
+                            {sq?.name || "未归属历史任务"} ·{" "}
                             <time dateTime={t.updatedAt} title={fullTime(t.updatedAt)}>
                               {time(t.updatedAt)}
                             </time>
                           </div>
                         </div>
-                        <p className="d-approval-summary" title={oneLiner}>
-                          {oneLiner}
-                        </p>
+                        {!title(t).includes(oneLiner) && <p className="d-approval-summary">{oneLiner}</p>}
                         {!!t.acceptanceCriteria?.length && (
                           <div className="d-approval-folds">
                             <details className="d-approval-criteria">
@@ -839,7 +808,7 @@ function ApprovalQueue({
                           />
                         )}
                         <div className="d-approval-actions">
-                          {!isRejecting ? (
+                          {isArbitrationTask(t) ? <ArbitrationActions task={t} data={data} run={run} blocked={blocked} /> : !isRejecting ? (
                             <>
                               <button
                                 type="button"
@@ -927,7 +896,7 @@ function ApprovalQueue({
                             </time>
                           </div>
                         </div>
-                        {snippet && (
+                        {snippet && snippet !== pTitle && (
                           <div className="d-approval-folds">
                             <details className="d-approval-fold">
                               <summary>
@@ -997,9 +966,36 @@ function ApprovalQueue({
 }
 
 export function Desk(props: Props) {
-  const { data, busy, run, open, view, navigate, create } = props;
-  const { tasks, topics, bots } = data;
+  const { data, busy, run, open, view, navigate } = props;
+  const { tasks, topics, bots, projects } = data;
+  const [projectId, setProjectId] = useState("");
+  const project = projects.find(p => p.id === projectId) || defaultProject(projects, bots) || projects[0];
+  const [office, setOffice] = useState(false);
+  const [adding, setAdding] = useState("");
+  const [editing, setEditing] = useState("");
+  const editedProject = projects.find(p => p.id === editing);
+  const [collapsed, setCollapsed] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [copyPath, setCopyPath] = useState("");
+  const [taskGroup, setTaskGroup] = useState("全部");
+  const [taskFilter, setTaskFilter] = useState("");
+  const [memoryProject, setMemoryProject] = useState("");
+  const members = bots.filter(b => project?.members.some(m => m.botId === b.id));
+  const projectBots = members.filter(b => b.enabled);
+  const projectTasks = tasks.filter(t => project && t.projectId === project.id);
+  const filteredReviews = tasks.filter(t => isDecisionTask(t) && (!taskFilter || t.projectId === taskFilter));
+  const [legacy, setLegacy] = useState<string[]>([]);
+  useEffect(() => {
+    if (data.ready && data.backendMode !== "go-only") {
+      setLegacy(legacyRoots(data.overview?.service?.projectRoot, projects));
+    }
+  }, [data.ready, projects, data.backendMode, data.overview?.service?.projectRoot]);
+  function create(draft: Draft) {
+    if (!project) { addProject(); return; }
+    props.create({ ...draft, projectId: project.id, cwd: project.rootPath });
+  }
   const enabled = bots.filter((b) => b.enabled);
+  const staff = roster(bots);
   const squads = deriveSquads(bots);
   const activeTasks = sortActiveTasks(tasks);
   const running = sortRunningTasks(tasks);
@@ -1031,20 +1027,10 @@ export function Desk(props: Props) {
     return () => clearInterval(timer);
   }, []);
 
-  const [centerMode, setCenterMode] = useState<CenterMode>("chat");
+  const [centerMode, setCenterMode] = useState<CenterMode>(location.hash === "#lobby" ? "chat" : "goal");
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
   const [selectedTopicId, setSelectedTopicId] = useState<string>("");
-  const [selectedSquadId, setSelectedSquadId] = useState("");
   const [selectedOfficeBotId, setSelectedOfficeBotId] = useState("");
-  const [teamViewMode, setTeamViewMode] = useState<"office" | "cards">(() => {
-    try {
-      return localStorage.getItem("pi-workbench-team-view") === "cards"
-        ? "cards"
-        : "office";
-    } catch {
-      return "office";
-    }
-  });
   const [draftMention, setDraftMention] = useState<{
     name: string;
     nonce: number;
@@ -1075,23 +1061,13 @@ export function Desk(props: Props) {
   const [cmdQuery, setCmdQuery] = useState("");
   const [cmdIndex, setCmdIndex] = useState(0);
 
-  const [squadProjects, setSquadProjects] = useState<Record<string, string>>(
-    () => loadRecord(SQUAD_PROJECTS_KEY),
-  );
-  const [projectRepos, setProjectRepos] = useState<Record<string, string>>(
-    () => loadRecord(PROJECT_REPOS_KEY),
-  );
-  const [customDirOpen, setCustomDirOpen] = useState(false);
-  const [customDirInput, setCustomDirInput] = useState("");
-  const [repoEditOpen, setRepoEditOpen] = useState(false);
-  const [repoInput, setRepoInput] = useState("");
   const [timelineExpanded, setTimelineExpanded] = useState(false);
 
   const [panel, show] = useState("");
   const [options, setOptions] = useState(false);
   const tools = useRef<HTMLDivElement>(null);
   const [text, edit] = useState("");
-  const [mode, choose] = useState<string>("rd-pipeline");
+  const [mode, choose] = useState<string>("code-and-verify");
   const [bot, assign] = useState("");
   const [engine, engineSet] = useState("");
   const [file, attach] = useState<{ name: string; body: string }>();
@@ -1114,24 +1090,9 @@ export function Desk(props: Props) {
   const taskDocs = useMemo(() => (task ? documents(task) : []), [task]);
   const taskOtherRunning = useMemo(() => {
     if (!task) return [];
-    const sq = inferTaskSquad(task, squads);
-    return running.filter(
-      (t) =>
-        t.taskId !== task.taskId &&
-        (!sq || inferTaskSquad(t, squads)?.id === sq.id),
-    );
-  }, [task, running, squads]);
-  const activeSquad: Squad | undefined =
-    squads.find((s) => s.id === selectedSquadId) ||
-    (task ? inferTaskSquad(task, squads) : undefined) ||
-    squads[0];
-  const squadRecentTasks = useMemo(() => {
-    if (!activeSquad) return [];
-    return tasks
-      .filter((t) => inferTaskSquad(t, squads)?.id === activeSquad.id)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .slice(0, 5);
-  }, [activeSquad, tasks, squads]);
+    return running.filter(t => t.taskId !== task.taskId && t.projectId === task.projectId);
+  }, [task, running]);
+  const activeSquad = task ? inferTaskSquad(task, squads) : undefined;
   const currentTopic = topics.find((t) => t.id === selectedTopicId) || topics[0];
 
   const todayTasks = tasks
@@ -1141,38 +1102,18 @@ export function Desk(props: Props) {
     ? todayTasks
     : todayTasks.slice(0, 5);
 
-  const projectOptions = [
-    ...new Set(
-      [
-        ...Object.values(squadProjects),
-        data.overview?.service?.projectRoot,
-        ...tasks.map((t) => t.workspaceDir),
-      ].filter((p): p is string => !!p?.trim()),
-    ),
-  ];
-  const currentProjectDir = activeSquad
-    ? squadProjects[activeSquad.id] ||
-      (task && inferTaskSquad(task, squads)?.id === activeSquad.id
-        ? task.workspaceDir
-        : "") ||
-      data.overview?.service?.projectRoot ||
-      ""
-    : task?.workspaceDir || data.overview?.service?.projectRoot || "";
-  const repoKey = currentProjectDir || activeSquad?.id || "default";
-  const repoValue = projectRepos[repoKey] || "";
-  const engineSummary = summarizeSquadEngines(
-    activeSquad,
-    data.overview?.service,
-  );
+  const currentProjectDir = project?.rootPath || "";
   const budgetText = task?.teamBudget
     ? `最多 ${task.teamBudget.maxMembers} 人 · ${task.teamBudget.maxRounds} 轮`
     : activeSquad
       ? `最多 ${activeSquad.defaultBudget.maxMembers} 人 · ${activeSquad.defaultBudget.maxRounds} 轮`
       : "未配置";
 
-  const squadStatus = activeSquad
-    ? summarizeSquadStatus(activeSquad, squads, tasks, time)
-    : undefined;
+  const squadStatus = project ? {
+    summary: summarizeWorkspacePulse(tasks, projectBots, projectTasks.filter(isDecisionTask).length, project?.id),
+    activeTasks: sortActiveTasks(projectTasks),
+    latestDone: projectTasks.find(t => t.status === "DONE"),
+  } : undefined;
 
   const topicRelatedTasks = useMemo(() => {
     if (!currentTopic) return [];
@@ -1203,22 +1144,14 @@ export function Desk(props: Props) {
   }, [currentTopic, enabled]);
 
   const offline = !!data.failure || data.sync === "正在重连";
-  const person = enabled.find((b) => b.id === bot);
-  const mentions = enabled.filter(
-    (b) => b.id === bot || text.includes("@" + b.name),
-  );
-  const chat = mentions.length > 0;
-  const engines = [...new Set(enabled.map((b) => b.backend?.type || "pi-sdk"))];
+  const person = projectBots.find(b => b.id === bot);
+  const engines = [...new Set(projectBots.map(b => b.backend?.type || "pi-sdk"))];
   const readOnly = data.backendMode === "go-only";
   const isDesk = view === "desk";
   const subCommon = { data, run, busy, query: "", open };
 
   const clearDraftMention = useCallback(() => setDraftMention(undefined), []);
 
-  useEffect(() => {
-    setCustomDirOpen(false);
-    setRepoEditOpen(false);
-  }, [activeSquad?.id, currentProjectDir]);
 
   useEffect(() => {
     setOptions(false);
@@ -1282,8 +1215,6 @@ export function Desk(props: Props) {
         if (document.querySelector("dialog[open]")) return;
         show("");
         setOptions(false);
-        setCustomDirOpen(false);
-        setRepoEditOpen(false);
       }
     };
     function outside(e: PointerEvent | MouseEvent) {
@@ -1347,26 +1278,6 @@ export function Desk(props: Props) {
     }
   }
 
-  function updateSquadProject(squadId: string, dir: string) {
-    const trimmed = dir.trim();
-    const next = { ...squadProjects };
-    if (trimmed) next[squadId] = trimmed;
-    else delete next[squadId];
-    setSquadProjects(next);
-    saveRecord(SQUAD_PROJECTS_KEY, next);
-    void run(async () => {}, trimmed ? `已切换项目：${projectName(trimmed)}` : "已清除关联项目");
-  }
-
-  function updateProjectRepo(targetKey: string, url: string) {
-    const trimmed = url.trim();
-    const next = { ...projectRepos };
-    if (trimmed) next[targetKey] = trimmed;
-    else delete next[targetKey];
-    setProjectRepos(next);
-    saveRecord(PROJECT_REPOS_KEY, next);
-    void run(async () => {}, trimmed ? "已保存仓库备注" : "已清除仓库备注");
-  }
-
   function openMainChat(topicId?: string) {
     if (view !== "desk") navigate("desk");
     if (topicId !== undefined) setSelectedTopicId(topicId);
@@ -1375,39 +1286,89 @@ export function Desk(props: Props) {
   }
 
   function openApprovals() {
-    if (view !== "desk") navigate("desk");
-    setCenterMode("approvals");
+    setTaskGroup("待我决策");
+    setTaskFilter("");
     show("");
+    navigate("tasks");
+  }
+  function taskCenter() {
+    setTaskFilter("");
+    setTaskGroup(approvalCount ? "待我决策" : "全部");
+    show("");
+    navigate("tasks");
   }
 
   function visitTask(t: Task) {
     if (view !== "desk") navigate("desk");
     setSelectedTaskId(t.taskId);
     setCenterMode("task");
-    const sq = inferTaskSquad(t, squads);
-    if (sq) setSelectedSquadId(sq.id);
+    setOffice(false);
+    setSelectedOfficeBotId("");
+    setProjectId(t.projectId || "");
     show("");
     warn("");
     assign("");
     engineSet("");
   }
 
-  function startNewGoal(squad?: Squad) {
-    const target = squad || activeSquad;
-    const targetDir = target
-      ? squadProjects[target.id] || data.overview?.service?.projectRoot || ""
-      : data.overview?.service?.projectRoot || "";
+  function startNewGoal() {
     show("");
-    create({
-      mode: target?.defaultMode || "team-collab",
-      cwd: targetDir || undefined,
+    create({ mode: "code-and-verify" });
+  }
+
+  async function importPath(rootPath: string, folderName?: string) {
+    const result = await api<{project: Project; projects: Project[]}>(
+      folderName === undefined ? "projects" : "projects/create",
+      folderName === undefined ? { rootPath } : { parentPath: rootPath, folderName },
+    );
+    data.setProjects(result.projects);
+    if (legacy.length && !legacyRoots(data.overview?.service?.projectRoot, result.projects).length) finishMigration();
+    setAdding("");
+    setImporting(false);
+    setCollapsed(false);
+    selectProject(result.project);
+  }
+
+  function addProject() {
+    if (readOnly) return;
+    void run(async () => {
+      const result = await desktopFolder();
+      if (result.fallback) setAdding(result.fallback);
+      else if (result.rootPath) await importPath(result.rootPath);
     });
   }
 
-  function selectSquad(squad: Squad) {
+  async function openProject(p: Project) {
+    try {
+      const result = await desktopFolder(p.id);
+      if (!result.fallback) return;
+    } catch (error) {
+      return run(async () => { throw error; });
+    }
+    if (!navigator.clipboard) return setCopyPath(p.rootPath);
+    void run(() => navigator.clipboard.writeText(p.rootPath).catch(() => {
+      setCopyPath(p.rootPath);
+      throw Error("无法自动复制，请手动复制项目路径。");
+    }), "当前环境无法打开资源管理器，已复制项目路径");
+  }
+
+  function projectRemoved(id: string) {
+    if (project?.id !== id) return;
+    setProjectId("");
+    setSelectedOfficeBotId("");
+    setOffice(false);
+    edit("");
+    attach(undefined);
+  }
+
+  function selectProject(p: Project) {
     if (view !== "desk") navigate("desk");
-    setSelectedSquadId(squad.id);
-    choose(squad.defaultMode);
+    setProjectId(p.id);
+    setOffice(false);
+    setSelectedOfficeBotId("");
+    edit("");
+    attach(undefined);
+    choose(p.defaultMode || "code-and-verify");
     setSelectedTaskId("");
     setCenterMode("goal");
     show("");
@@ -1417,10 +1378,8 @@ export function Desk(props: Props) {
     requestAnimationFrame(() => input.current?.focus());
   }
 
-  function squadDotTone(squad: Squad): string {
-    const own = activeTasks.filter(
-      (t) => inferTaskSquad(t, squads)?.id === squad.id,
-    );
+  function projectTone(p: Project) {
+    const own = activeTasks.filter(t => t.projectId === p.id);
     if (own.some((t) => t.status === "IN_REVIEW")) return "decision";
     if (own.some((t) => t.status === "RUNNING")) return "running";
     if (own.length > 0) return "queued";
@@ -1458,80 +1417,38 @@ export function Desk(props: Props) {
       return;
     const requirement =
       text.trim() + (file ? "\n\n附件 " + file.name + "\n" + file.body : "");
-    const dispatch = chat;
-    const body = dispatch
-      ? {
-          topicId: undefined,
-          content: requirement,
-          mentionedBotIds: mentions.map((b) => b.id),
-        }
-      : {
-          requirement,
-          title: text.trim().split("\n")[0].slice(0, 48),
-          mode,
-          requireReview: true,
-          cwd: currentProjectDir || undefined,
-        };
+    if (task && !projects.some(p => p.id === task.projectId)) { warn("历史任务未关联项目，请从左侧选择项目后派活"); return; }
+    if (!project) { addProject(); return; }
+    const body = {
+      requirement, title: text.trim().split("\n")[0].slice(0, 48),
+      mode: person ? "team-collab" : mode, targetBotId: person?.id,
+      projectId: project.id, requireReview: true, cwd: project.rootPath,
+    };
     const serial = JSON.stringify(body);
     if (serial !== request.current.body)
       request.current = { body: serial, id: key() };
     void run(
       async () => {
-        if (dispatch) {
-          const r = await api<{ topic: Room }>("lobby/messages", body);
-          edit("");
-          attach(undefined);
-          assign("");
-          request.current = { body: "", id: "" };
-          openMainChat(r.topic.id);
-        } else {
-          const r = await api<{ task: Task }>("tasks", {
-            ...body,
-            idempotencyKey: request.current.id,
-          });
-          edit("");
-          attach(undefined);
-          request.current = { body: "", id: "" };
-          visitTask(r.task);
-        }
+        const r = await api<{ task: Task }>("tasks", { ...body, idempotencyKey: request.current.id });
+        edit("");
+        attach(undefined);
+        request.current = { body: "", id: "" };
+        visitTask(r.task);
       },
-      dispatch ? "消息已发送至主聊天" : "任务已创建",
+      "任务已创建",
     );
   }
 
-  function saveCustomDir() {
-    if (!activeSquad) return;
-    const trimmed = customDirInput.trim();
-    if (!trimmed) return;
-    updateSquadProject(activeSquad.id, trimmed);
-    setCustomDirOpen(false);
-    setCustomDirInput("");
-  }
-
-  function saveRepo() {
-    updateProjectRepo(repoKey, repoInput);
-    setRepoEditOpen(false);
-  }
 
   const cmdItems = useMemo<CmdEntry[]>(() => {
     const q = cmdQuery.trim().toLowerCase();
     const matchText = (s: string) => !q || s.toLowerCase().includes(q);
     const entries: CmdEntry[] = [];
 
-    for (const s of squads) {
-      if (
-        matchText(
-          [s.name, s.shortName, ...s.members.map((m) => m.name)].join(" "),
-        )
-      ) {
-        entries.push({
-          id: `squad:${s.id}`,
-          group: "小队",
-          label: s.name,
-          meta: `${s.members.length} 位成员`,
-          tone: squadDotTone(s) || "queued",
-          onSelect: () => selectSquad(s),
-        });
+    for (const p of projects) {
+      if (matchText(p.name + " " + p.rootPath)) {
+        entries.push({ id: "project:" + p.id, group: "项目", label: projectLabel(p, projects), path: p.rootPath,
+          meta: p.members.length + " 位成员", tone: projectTone(p) || "queued", onSelect: () => selectProject(p) });
       }
     }
 
@@ -1539,7 +1456,7 @@ export function Desk(props: Props) {
       b.updatedAt.localeCompare(a.updatedAt),
     );
     const taskHits = sortedTasks.filter((t) => {
-      const sq = inferTaskSquad(t, squads);
+      const sq = projects.find(p => p.id === t.projectId);
       return matchText(
         [
           title(t),
@@ -1551,12 +1468,12 @@ export function Desk(props: Props) {
       );
     });
     for (const t of q ? taskHits : taskHits.slice(0, 8)) {
-      const sq = inferTaskSquad(t, squads);
+      const sq = projects.find(p => p.id === t.projectId);
       entries.push({
         id: `task:${t.taskId}`,
         group: "任务与历史",
         label: title(t),
-        meta: [sq?.shortName, taskShortStatus(t)].filter(Boolean).join(" · "),
+        meta: [sq?.name, taskShortStatus(t)].filter(Boolean).join(" · "),
         tone: taskDotTone(t),
         onSelect: () => visitTask(t),
       });
@@ -1603,7 +1520,7 @@ export function Desk(props: Props) {
         meta: `${tasks.length} 条任务`,
         onSelect: () => {
           show("");
-          navigate("tasks");
+          taskCenter();
         },
       },
       {
@@ -1664,7 +1581,7 @@ export function Desk(props: Props) {
     return entries;
   }, [
     cmdQuery,
-    squads,
+    projects, projectId, squads,
     tasks,
     topics,
     bots.length,
@@ -1686,19 +1603,6 @@ export function Desk(props: Props) {
     entry.onSelect();
   }
 
-  const selectedOfficeBot =
-    view === "team" && teamViewMode === "office" && selectedOfficeBotId
-      ? data.bots.find((b) => b.id === selectedOfficeBotId)
-      : undefined;
-  const selectedOfficeStatus = selectedOfficeBot
-    ? resolveBotOfficeStatus(selectedOfficeBot, tasks)
-    : undefined;
-  const officeWorkingCount = useMemo(
-    () =>
-      enabled.filter((b) => resolveBotOfficeStatus(b, tasks).state === "work")
-        .length,
-    [enabled, tasks],
-  );
   const todayDoneCount = useMemo(
     () => todayTasks.filter((t) => t.status === "DONE").length,
     [todayTasks],
@@ -1714,79 +1618,26 @@ export function Desk(props: Props) {
     }
   }
 
-  function handleTeamViewMode(next: "office" | "cards") {
-    setTeamViewMode(next);
-    if (next === "cards") setSelectedOfficeBotId("");
-    try {
-      localStorage.setItem("pi-workbench-team-view", next);
-    } catch {}
-  }
-
-  function applyProjectDirToAllSquads(dir: string) {
-    const trimmed = dir.trim();
-    if (!trimmed) return;
-    const next = { ...squadProjects };
-    for (const s of squads) next[s.id] = trimmed;
-    setSquadProjects(next);
-    saveRecord(SQUAD_PROJECTS_KEY, next);
-  }
-
-  function startQuickScenario(scenario: "prd-review" | "code-and-verify") {
-    const targetDir =
-      squadProjects[activeSquad?.id || ""] ||
-      data.overview?.service?.projectRoot ||
-      "";
-    if (scenario === "prd-review") {
-      create({
-        title: "PRD 需求文档评审",
-        mode: "prd-review",
-        requirement:
-          "请评审以下需求文档，重点输出：\n1. 业务闭环与逻辑缺口\n2. 边界异常与风险点\n3. 可验收 Checklist\n\n（请粘贴需求内容或填写文档路径）",
-        cwd: targetDir || undefined,
-      });
-    } else {
-      create({
-        title: "修复 Bug 并独立验收",
-        mode: "code-and-verify",
-        requirement:
-          "Bug 现象：\n复现步骤：\n预期结果：\n\n请定位原因完成最小修复，并由独立验收同事核对验证结果。",
-        cwd: targetDir || undefined,
-      });
-    }
-  }
-
   function assignBotTask(targetBot: Data["bots"][number]) {
-    const targetSquad =
-      squads.find((s) => s.members.some((m) => m.id === targetBot.id)) ||
-      squads[0];
-    if (targetSquad) {
-      selectSquad(targetSquad);
-      assign(targetBot.id);
-    } else {
-      startNewGoal();
-    }
+    create({ mode: "team-collab", targetBotId: targetBot.id, title: "向 " + targetBot.name + " 派活" });
   }
 
   const rightTitle =
     view === "tasks"
       ? "任务概览"
       : view === "team"
-        ? selectedOfficeBot
-          ? "同事详情"
-          : "团队概览"
+        ? "团队概览"
         : view === "memory"
           ? "记忆概览"
           : view === "market"
             ? "市场概览"
             : view === "stream"
               ? "运行状态"
-              : centerMode === "approvals"
-                ? "决策概览"
-                : centerMode === "chat"
+              : centerMode === "chat"
                   ? "讨论上下文"
                   : centerMode === "task"
                     ? "任务详情"
-                    : activeSquad?.name || "小队配置";
+                    : selectedOfficeBotId ? "同事详情" : "项目详情";
 
   return (
     <div
@@ -1831,9 +1682,9 @@ export function Desk(props: Props) {
           <button
             type="button"
             className={"d-lobby-avatar" + (view === "team" ? " active" : "")}
-            aria-label="AI 同事办公室"
+            aria-label="AI 同事库"
             aria-current={view === "team" ? "page" : undefined}
-            title="AI 同事（办公室视图）"
+            title="AI 同事库"
             onClick={() => {
               show("");
               navigate("team");
@@ -1856,11 +1707,15 @@ export function Desk(props: Props) {
           新建任务
         </button>
         <div className="d-scroll">
+          <a href="#lobby" className={isDesk && centerMode === "chat" ? "on" : ""}
+            onClick={(e) => { e.preventDefault(); openMainChat(); }}>
+            <MessageSquare />团队对话
+          </a>
           <a
             href="#team"
             className={view === "team" ? "on" : ""}
             aria-current={view === "team" ? "page" : undefined}
-            title={`已启用 ${enabled.length} / 共 ${bots.length} 位同事`}
+            title={staff.label + " · " + staff.hint}
             onClick={(e) => {
               e.preventDefault();
               show("");
@@ -1869,8 +1724,8 @@ export function Desk(props: Props) {
           >
             <UserRound />
             AI 同事
-            {data.ready && enabled.length > 0 && (
-              <i className="d-squad-count">{enabled.length}人</i>
+            {data.ready && (
+              <i className="d-squad-count">{staff.count} 在岗{staff.disabled ? ` · ${staff.disabled} 停用` : ""}</i>
             )}
           </a>
           <a
@@ -1880,94 +1735,52 @@ export function Desk(props: Props) {
             title={`全部 ${tasks.length} 条：进行中 ${running.length} · 待验收 ${reviews.length} · 已完成 ${doneCount}`}
             onClick={(e) => {
               e.preventDefault();
-              show("");
-              navigate("tasks");
+              taskCenter();
             }}
           >
             <ListChecks />
             任务中心
+            {approvalCount > 0 && <i className="d-badge-warn" title={reviews.length+" 个待验收任务 · "+proposalCount+" 条提案"}>{approvalCount}</i>}
           </a>
-          <button
-            type="button"
-            className={isDesk && centerMode === "approvals" ? "on" : ""}
-            aria-current={
-              isDesk && centerMode === "approvals" ? "page" : undefined
-            }
-            title={`${approvalCount} 项待确认（${reviews.length} 个待审任务 + ${proposalCount} 条讨论提案）`}
-            onClick={openApprovals}
-          >
-            <ClipboardCheck />
-            待我决策
-            {approvalCount > 0 && (
-              <i
-                className="d-badge-warn"
-                title={`${approvalCount} 项待确认（${reviews.length} 个待审任务 + ${proposalCount} 条讨论提案）`}
-              >
-                {approvalCount}
-              </i>
-            )}
-          </button>
-          <details className="d-group" open>
-            <summary>
-              <Users />
-              团队小队
-              <ChevronRight className="d-group-arrow" />
-            </summary>
-            <div className="d-group-list">
-              {!squads.length && (
-                <a
-                  href="#team"
-                  title="前往 AI 同事启用成员"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    show("");
-                    navigate("team");
-                  }}
-                >
-                  <Plus />
-                  管理同事
-                </a>
-              )}
-              {squads.map((s) => {
-                const tone = squadDotTone(s);
-                const proj = squadProjects[s.id]
-                  ? projectName(squadProjects[s.id])
-                  : projectName(data.overview?.service?.projectRoot);
-                const ownRunningCount = running.filter(
-                  (t) => inferTaskSquad(t, squads)?.id === s.id,
-                ).length;
-                const isSelected =
-                  isDesk &&
-                  centerMode === "goal" &&
-                  activeSquad?.id === s.id;
-                return (
-                  <button
-                    type="button"
-                    key={s.id}
-                    className={"d-squad-item" + (isSelected ? " on" : "")}
-                    onClick={() => selectSquad(s)}
-                    title={`${s.name} · ${s.members.length}人（${s.members.map((m) => m.name).join("、")}）\n项目：${proj}${ownRunningCount ? ` · 进行中 ${ownRunningCount}` : ""}`}
-                  >
-                    <span className={"d-dot" + (tone ? " " + tone : "")} />
-                    <span>{s.name}</span>
-                    <i className="d-squad-count">{s.members.length}人</i>
-                  </button>
-                );
-              })}
+          <div className="d-group">
+            <div className="p-group-head">
+              <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+                <ChevronRight className="p-arrow"/><Folder/>项目
+              </button>
+              <ProjectMenu label="项目操作菜单" disabled={readOnly || busy}>
+                <button role="menuitem" onClick={addProject}><FolderOpen/><span>关联本地项目<small>选择已有本机文件夹</small></span></button>
+                <button role="menuitem" onClick={() => setAdding("create")}><FolderPlus/><span>新建本地项目<small>创建新文件夹并初始化</small></span></button>
+                {legacy.length > 0 && <><hr/><button role="menuitem" onClick={() => setImporting(true)}>
+                  <Import/><span>导入历史目录<small>查看可关联的历史项目目录</small></span>
+                </button></>}
+              </ProjectMenu>
             </div>
-          </details>
-          <h4>
-            正在执行
-            {running.length > 0 && (
-              <i title={`${running.length} 项运行中/排队中/通道暂停任务`}>
-                {running.length}
-              </i>
-            )}
-          </h4>
-          {running.length > 0 ? (
-            <>
+            {!collapsed && <div className="d-group-list">
+              {data.ready && !projects.length && <small className="p-empty">暂无项目</small>}
+              {projects.map(p => {
+                const pending = reviews.filter(t => t.projectId === p.id).length;
+                const active = running.filter(t => t.projectId === p.id).length;
+                return <div key={p.id} className={"p-project-row" + (isDesk && centerMode === "goal" && p.id === project?.id ? " on" : "")}>
+                  <button className="d-squad-item" onClick={() => selectProject(p)} title={p.rootPath}>
+                    <span className={"d-dot " + projectTone(p)} /><span>{projectLabel(p, projects)}</span>
+                    {pending > 0 && <i className="d-badge-warn" title="待决策">{pending}</i>}
+                    {active > 0 && <i className="d-squad-count" title="进行中">{active}</i>}
+                  </button>
+                  <ProjectMenu label={p.name + " 项目操作"} disabled={busy}>
+                    <button role="menuitem" disabled={readOnly} onClick={() => setEditing(p.id)}><Pencil/>编辑项目与团队</button>
+                    <button role="menuitem" onClick={() => void openProject(p)}><FolderOpen/>打开目录</button>
+                    <hr/>
+                    <button role="menuitem" className="p-danger" disabled={readOnly} onClick={() =>
+                      removeProject(p, data, run, () => projectRemoved(p.id))}><Unlink/>移除关联</button>
+                  </ProjectMenu>
+                </div>;
+              })}
+            </div>}
+          </div>
+          {running.length > 0 && <>
+            <h4>正在执行 <i title="运行、排队和暂停中的任务">{running.length}</i></h4>
               {running.map((t) => {
-                const sq = inferTaskSquad(t, squads);
+                const owner = projects.find(p => p.id === t.projectId);
                 const tone = taskDotTone(t);
                 const statusLabel = taskShortStatus(t);
                 const isSelected =
@@ -1976,20 +1789,17 @@ export function Desk(props: Props) {
                   <button
                     type="button"
                     key={t.taskId}
-                    title={`${title(t)}\n${sq?.name || "未归组"} · ${statusLabel}`}
+                    title={`${title(t)}\n${owner?.name || "未归属"} · ${t.queueReason || statusLabel}`}
                     className={"d-exec-item" + (isSelected ? " on" : "")}
                     onClick={() => visitTask(t)}
                   >
                     <span className={"d-dot " + tone} />
                     <span>{title(t)}</span>
-                    <small>{sq?.shortName || statusLabel}</small>
+                    <small>{owner?.name.slice(0, 8) || "未归属"}</small>
                   </button>
                 );
               })}
-            </>
-          ) : (
-            <p className="d-exec-empty-line">当前无运行中任务</p>
-          )}
+          </>}
           <h4>知识沉淀</h4>
           <a
             href="#memory"
@@ -1998,7 +1808,7 @@ export function Desk(props: Props) {
             onClick={(e) => {
               e.preventDefault();
               show("");
-              navigate("memory");
+              setMemoryProject(""); navigate("memory");
             }}
           >
             <Brain />
@@ -2008,28 +1818,16 @@ export function Desk(props: Props) {
           <details
             className="d-group d-phase2"
             open={
-              (isDesk && centerMode === "chat") ||
               view === "market" ||
               view === "stream"
             }
           >
-            <summary title="二阶段能力：大厅闲聊、同事市场、执行动态">
+            <summary title="同事市场、执行动态">
               <Ellipsis />
-              更多（二阶段）
+              更多
               <ChevronRight className="d-group-arrow" />
             </summary>
             <div className="d-group-list">
-              <button
-                type="button"
-                className={isDesk && centerMode === "chat" ? "on" : ""}
-                aria-current={
-                  isDesk && centerMode === "chat" ? "page" : undefined
-                }
-                onClick={() => openMainChat()}
-              >
-                <MessageSquare />
-                大厅闲聊
-              </button>
               <a
                 href="#market"
                 className={view === "market" ? "on" : ""}
@@ -2113,21 +1911,6 @@ export function Desk(props: Props) {
             onShowLeft={() => show("left")}
             onShowRight={() => show("right")}
           />
-        ) : isDesk && centerMode === "approvals" ? (
-          <ApprovalQueue
-            reviews={reviews}
-            topics={topics}
-            bots={bots}
-            squads={squads}
-            busy={busy}
-            readOnly={readOnly}
-            run={run}
-            create={create}
-            onOpenTask={visitTask}
-            onOpenTopic={openMainChat}
-            onShowLeft={() => show("left")}
-            onShowRight={() => show("right")}
-          />
         ) : isDesk ? (
           <>
             <div className="d-top">
@@ -2146,10 +1929,12 @@ export function Desk(props: Props) {
                 </>
               ) : (
                 <>
-                  <strong>{activeSquad?.name || "新建目标"}</strong>
-                  <small className="d-top-sub">
-                    {currentProjectDir ? projectName(currentProjectDir) : "未指定项目"}
-                  </small>
+                  <strong title={project?.rootPath}>{project ? projectLabel(project, projects) : "添加项目"}</strong>
+                  {project && <div className="team-view-toggle">
+                    <button className={!office ? "on" : ""} onClick={() => {setOffice(false);setSelectedOfficeBotId("");}}>派活</button>
+                    <button className={office ? "on" : ""} onClick={() => setOffice(true)}>办公室</button>
+                  </div>}
+                  {office && project && <button className="d-link" disabled={readOnly} onClick={() => setEditing(project.id)}>编辑团队</button>}
                 </>
               )}
               <div className="d-top-spacer" aria-hidden="true" />
@@ -2167,19 +1952,26 @@ export function Desk(props: Props) {
                 <button
                   type="button"
                   className="d-info"
-                  aria-label="小队与任务面板"
+                  aria-label="项目与任务面板"
                   onClick={() => show("right")}
                 >
                   <PanelRight size={16} />
                 </button>
               </div>
             </div>
+            {!task && !project ? <section className="d-empty p-first">
+              <h1>添加第一个项目</h1>
+              <p className="d-empty-status">{readOnly ? "当前为只读预览，请切换至混合模式后添加项目。" : "选择本机项目目录，为项目分配同事、发布任务并验收成果。"}</p>
+              <button className="d-primary" disabled={busy || readOnly} onClick={addProject}>＋ 添加项目</button>
+            </section>
+            : office && project ? <div className="d-subview"><div className="d-subview-inner wide">
+              <OfficeView bots={members} tasks={tasks} projectId={project.id} selectedBotId={selectedOfficeBotId} onSelectBot={handleSelectOfficeBot}/>
+            </div></div> : <>
             <div className="d-feed" ref={feed}>
               <div className="d-inner">
                 {data.ready && task && (
                   <Thread
                     data={data}
-                    squads={squads}
                     run={run}
                     busy={busy}
                     open={open}
@@ -2191,10 +1983,10 @@ export function Desk(props: Props) {
                 {(!data.ready || !task) && (
                   <div className="d-empty">
                     <h1>
-                      {activeSquad
-                        ? `向「${activeSquad.name}」派发新目标`
-                        : "写下目标，或 @ 一位同事开始讨论"}
+                      向「{project?.name}」派发新目标
                     </h1>
+                    {project && !hasWriter(project, bots) && <p className="warning">暂无可执行编码的同事。请加入可写同事后再派发改码任务。
+                      <button type="button" className="d-link" disabled={readOnly} onClick={() => setEditing(project.id)}>编辑团队</button></p>}
                     {squadStatus && (
                       <p className="d-empty-status">{squadStatus.summary}</p>
                     )}
@@ -2229,29 +2021,17 @@ export function Desk(props: Props) {
                           <ChevronRight size={14} />
                         </button>
                       )}
-                    {activeSquad && (
-                      <div className="d-avatars" aria-label="小队成员">
-                        {activeSquad.members.map((m) => {
-                          const busyTask = running.find(
-                            (t) => (t.activeBotId || t.assignedBotId) === m.id,
-                          );
+                    {project && (
+                      <div className="d-avatars" aria-label="项目成员">
+                        {projectBots.map((m) => {
+                          const { task: busyTask, bubble, label } = resolveBotOfficeStatus(m, tasks, project.id);
                           return (
                             <MemberAvatarItem
                               key={m.id}
                               bot={m}
                               busyTask={busyTask}
-                              showHint={`${m.name} · ${busyTask ? statuses[busyTask.status] : "空闲"}`}
-                              onClick={() => {
-                                if (busyTask) {
-                                  visitTask(busyTask);
-                                } else {
-                                  openMainChat();
-                                  setDraftMention({
-                                    name: m.name,
-                                    nonce: Date.now(),
-                                  });
-                                }
-                              }}
+                              showHint={`${m.name} · ${bubble || label}`}
+                              onClick={() => busyTask ? visitTask(busyTask) : handleSelectOfficeBot(m.id)}
                             />
                           );
                         })}
@@ -2273,6 +2053,7 @@ export function Desk(props: Props) {
                               return;
                             setSelectedTaskId("");
                             setCenterMode("goal");
+                            assign("");
                             choose(id);
                             edit(s);
                             input.current?.focus();
@@ -2307,7 +2088,7 @@ export function Desk(props: Props) {
                 )}
                 {person && (
                   <button onClick={() => assign("")}>
-                    @{person.name} · 发送至主聊天 <X />
+                    @{person.name} · 指定主责 <X />
                   </button>
                 )}
                 <div className="d-box" ref={tools}>
@@ -2318,11 +2099,7 @@ export function Desk(props: Props) {
                     value={text}
                     onChange={(e) => edit(e.target.value)}
                     placeholder={
-                      person
-                        ? `给 @${person.name} 发消息（将转入主聊天）…`
-                        : activeSquad
-                          ? `向${activeSquad.name}描述新目标，或 @ 同事发起讨论`
-                          : "描述新目标，或 @ 同事发起讨论"
+                      person ? "向 " + person.name + " 派活…" : "向「" + (project?.name || "项目") + "」描述新目标…"
                     }
                     onKeyDown={(e) => {
                       if (
@@ -2352,13 +2129,13 @@ export function Desk(props: Props) {
                         className="d-mention-select"
                         ariaLabel="点名同事"
                         icon={<AtSign size={17} />}
-                        disabled={!enabled.length || readOnly}
+                        disabled={!projectBots.length || readOnly}
                         align="start"
                         value={bot}
                         onChange={assign}
                         options={[
                           { value: "", label: "自动分配" },
-                          ...enabled
+                          ...projectBots
                             .filter(
                               (b) =>
                                 !engine ||
@@ -2390,10 +2167,8 @@ export function Desk(props: Props) {
                         title={
                           busy
                             ? "正在提交，请稍候"
-                            : chat
-                              ? "发送至主聊天 · Enter 发送，Shift + Enter 换行"
-                              : [
-                                  activeSquad?.name,
+                            : [
+                                  project?.name,
                                   modes[mode as keyof typeof modes],
                                   currentProjectDir
                                     ? projectName(currentProjectDir)
@@ -2449,7 +2224,7 @@ export function Desk(props: Props) {
                           onChange={(val) => {
                             engineSet(val);
                             assign(
-                              enabled.find(
+                              projectBots.find(
                                 (b) =>
                                   (b.backend?.type || "pi-sdk") === val,
                               )?.id || "",
@@ -2469,7 +2244,7 @@ export function Desk(props: Props) {
                           ]}
                         />
                       </div>
-                      {!chat && (
+                      {!person && (
                         <div className="d-opt-row">
                           <span>任务模式</span>
                           <Select
@@ -2491,7 +2266,8 @@ export function Desk(props: Props) {
                         onClick={() => {
                           setOptions(false);
                           create({
-                            mode: mode as keyof typeof modes,
+                            mode: person ? "team-collab" : mode as keyof typeof modes,
+                            targetBotId: person?.id,
                             cwd: currentProjectDir || undefined,
                             requirement: text.trim() || undefined,
                           });
@@ -2505,6 +2281,7 @@ export function Desk(props: Props) {
                 </div>
               </div>
             </div>
+            </>}
           </>
         ) : (
           <>
@@ -2579,20 +2356,20 @@ export function Desk(props: Props) {
                         </button>
                       </p>
                     )}
-                    {view === "tasks" && <Board {...subCommon} />}
+                    {view === "tasks" && <Board {...subCommon} group={taskGroup} select={setTaskGroup}
+                      projectFilter={taskFilter} setProjectFilter={setTaskFilter}
+                      count={filteredReviews.length + (taskFilter ? 0 : proposalCount)}
+                      decisions={<ApprovalQueue data={data} reviews={filteredReviews} topics={taskFilter ? [] : topics}
+                        bots={bots} projects={projects} busy={busy} readOnly={readOnly} run={run} create={create}
+                        onOpenTask={visitTask} onOpenTopic={openMainChat} />} />}
                     {view === "stream" && <Stream {...subCommon} />}
                     {view === "team" && (
                       <Team
                         {...subCommon}
-                        viewMode={teamViewMode}
-                        onViewModeChange={handleTeamViewMode}
-                        selectedBotId={selectedOfficeBotId}
-                        onSelectBot={handleSelectOfficeBot}
                         onOpenEnvSetup={() => setEnvSetupOpen(true)}
-                        onQuickStart={readOnly ? undefined : startQuickScenario}
                       />
                     )}
-                    {view === "memory" && <Memory {...subCommon} />}
+                    {view === "memory" && <Memory {...subCommon} initialProject={memoryProject} />}
                     {view === "market" && <Market {...subCommon} />}
                   </>
                 )}
@@ -2617,7 +2394,6 @@ export function Desk(props: Props) {
             <PanelRight size={16} />
           </button>
         </div>
-        {data.ready && <DesktopDoctor compact hideWhenHealthy />}
 
         {view === "desk" && centerMode === "chat" ? (
           <>
@@ -2632,7 +2408,7 @@ export function Desk(props: Props) {
                   className="d-rsec-cta"
                   onClick={openApprovals}
                 >
-                  去待我决策（{approvalCount}）
+                  去待我决策
                   <ChevronRight size={13} />
                 </button>
               )}
@@ -2645,16 +2421,14 @@ export function Desk(props: Props) {
               </div>
               <div className="d-avatars sm">
                 {chatColleagues.map((m) => {
-                  const busyTask = running.find(
-                    (t) => (t.activeBotId || t.assignedBotId) === m.id,
-                  );
+                  const { task: busyTask, label } = resolveBotOfficeStatus(m, tasks);
                   return (
                     <MemberAvatarItem
                       key={m.id}
                       bot={m}
                       busyTask={busyTask}
                       showDot
-                      showHint={`在主聊天中 @${m.name}（${busyTask ? statuses[busyTask.status] : "空闲"}）`}
+                      showHint={`在主聊天中 @${m.name}（${label}）`}
                       onClick={() =>
                         setDraftMention({ name: m.name, nonce: Date.now() })
                       }
@@ -2675,18 +2449,18 @@ export function Desk(props: Props) {
               topicPendingProposals.length > 0 ? (
                 <div className="d-feed-list">
                   {topicRelatedTasks.map((t) => {
-                    const sq = inferTaskSquad(t, squads);
+                    const sq = projects.find(p => p.id === t.projectId);
                     return (
                       <ActivityRow
                         key={t.taskId}
                         icon={taskFeedIcon(t)}
                         title={title(t)}
-                        subtitle={[sq?.shortName, taskShortStatus(t)]
+                        subtitle={[sq?.name, taskShortStatus(t)]
                           .filter(Boolean)
                           .join(" · ")}
                         meta={time(t.updatedAt)}
                         metaTitle={fullTime(t.updatedAt)}
-                        tooltip={`${title(t)} · ${sq?.name || "未归组"} · ${taskShortStatus(t)}`}
+                        tooltip={`${title(t)} · ${sq?.name || "未归属历史任务"} · ${taskShortStatus(t)}`}
                         onClick={() => visitTask(t)}
                       />
                     );
@@ -2715,81 +2489,6 @@ export function Desk(props: Props) {
               )}
             </section>
           </>
-        ) : view === "desk" && centerMode === "approvals" ? (
-          <>
-            <section className="d-rsec" aria-label="待决策拆解">
-              <div className="d-rsec-head">
-                <span>待决策拆解</span>
-                <i>{approvalCount}</i>
-              </div>
-              <div className="d-rgroup">
-                <div className="d-cfg-row">
-                  <span className="d-cfg-ic" aria-hidden="true">
-                    <Clock3 />
-                  </span>
-                  <div className="d-cfg-body">
-                    <span className="d-cfg-label">待验收</span>
-                    <span className="d-cfg-val">{acceptCount} 项任务</span>
-                  </div>
-                </div>
-                <div className="d-cfg-row">
-                  <span className="d-cfg-ic" aria-hidden="true">
-                    <AlertCircle />
-                  </span>
-                  <div className="d-cfg-body">
-                    <span className="d-cfg-label">待决策</span>
-                    <span className="d-cfg-val">{arbitrationCount} 项任务</span>
-                  </div>
-                </div>
-                <div className="d-cfg-row">
-                  <span className="d-cfg-ic" aria-hidden="true">
-                    <Inbox />
-                  </span>
-                  <div className="d-cfg-body">
-                    <span className="d-cfg-label">待确认</span>
-                    <span className="d-cfg-val">{proposalCount} 条提案</span>
-                  </div>
-                </div>
-              </div>
-              <details className="d-rule-fold">
-                <summary>
-                  <span>决策规则</span>
-                  <ChevronRight className="d-rule-arrow" />
-                </summary>
-                <p className="d-rsec-note">
-                  验收通过即结束任务并记入信用加分；提出修改会带意见打回重做。
-                </p>
-              </details>
-            </section>
-            <section className="d-rsec" aria-label="正在执行速览">
-              <div className="d-rsec-head">
-                <span>正在执行</span>
-                {running.length > 0 && <i>{running.length}</i>}
-              </div>
-              {running.length > 0 ? (
-                <div className="d-feed-list">
-                  {running.slice(0, 5).map((t) => {
-                    const sq = inferTaskSquad(t, squads);
-                    return (
-                      <ActivityRow
-                        key={t.taskId}
-                        icon={taskFeedIcon(t)}
-                        title={title(t)}
-                        subtitle={[sq?.shortName, taskShortStatus(t)]
-                          .filter(Boolean)
-                          .join(" · ")}
-                        meta={time(t.updatedAt)}
-                        metaTitle={fullTime(t.updatedAt)}
-                        onClick={() => visitTask(t)}
-                      />
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="d-rsec-empty">当前无运行中任务</p>
-              )}
-            </section>
-          </>
         ) : view === "desk" && centerMode === "task" && task ? (
           <>
             <section className="d-rsec" aria-label="任务概况">
@@ -2812,7 +2511,8 @@ export function Desk(props: Props) {
                             task.assignedBotId ||
                             task.leadBotId),
                       )?.name ||
-                        activeSquad?.name ||
+                        bots.find(b => b.id === task.contract?.leadBotId)?.name ||
+                        projects.find(p => p.id === task.projectId)?.name ||
                         "待分配"}
                     </span>
                   </div>
@@ -2831,9 +2531,9 @@ export function Desk(props: Props) {
                     <Users />
                   </span>
                   <div className="d-cfg-body">
-                    <span className="d-cfg-label">所属小队</span>
+                    <span className="d-cfg-label">所属项目</span>
                     <span className="d-cfg-val">
-                      {activeSquad?.name || "未归组"}
+                      {projects.find(p => p.id === task.projectId)?.name || "未归属历史任务"}
                     </span>
                   </div>
                 </div>
@@ -2886,9 +2586,9 @@ export function Desk(props: Props) {
                 <p className="d-rsec-empty">暂无交付产物</p>
               )}
             </section>
-            <section className="d-rsec" aria-label="同小队其他任务">
+            <section className="d-rsec" aria-label="同项目其他任务">
               <div className="d-rsec-head">
-                <span>同小队进行中</span>
+                <span>同项目进行中</span>
                 <i>{taskOtherRunning.length}</i>
               </div>
               {taskOtherRunning.length > 0 ? (
@@ -2913,212 +2613,40 @@ export function Desk(props: Props) {
         ) : view === "tasks" ? (
           <section className="d-rsec" aria-label="此刻动态">
             <div className="d-rsec-head">
-              <span>此刻动态</span>
+              <span>{taskGroup === "待我决策" ? "处理提示" : "此刻动态"}</span>
             </div>
-            <p className="d-workspace-pulse">{workspacePulse}</p>
-            {approvalCount > 0 && (
+            <p className="d-workspace-pulse">{taskGroup === "待我决策" ? "请逐项查看交付结果或回复同事的请示。" : workspacePulse}</p>
+            {taskGroup !== "待我决策" && approvalCount > 0 && (
               <button
                 type="button"
                 className="d-rsec-cta"
                 onClick={openApprovals}
               >
-                去待我决策（{approvalCount}）
+                去待我决策
                 <ChevronRight size={13} />
               </button>
             )}
           </section>
         ) : view === "team" ? (
-          selectedOfficeBot && selectedOfficeStatus ? (
-            <>
-              <section className="d-rsec" aria-label="同事详情">
-                <div className="office-detail-head">
-                  <div className="office-detail-avatar">
-                    <img
-                      src={resolveBotAvatarUrl(selectedOfficeBot)}
-                      alt={selectedOfficeBot.name}
-                    />
-                  </div>
-                  <div className="office-detail-title">
-                    <strong title={selectedOfficeBot.name}>
-                      {selectedOfficeBot.name}
-                    </strong>
-                    <div className="office-detail-role">
-                      <span>{botRoleLabels[selectedOfficeBot.role]}</span>
-                      <span
-                        className={`office-state-pill ${selectedOfficeStatus.state}`}
-                      >
-                        {selectedOfficeStatus.label}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="office-detail-kv">
-                  <div className="office-detail-row">
-                    <span className="office-detail-label">当前任务</span>
-                    {selectedOfficeStatus.task ? (
-                      <button
-                        type="button"
-                        className="office-detail-task-btn"
-                        title={selectedOfficeStatus.taskText}
-                        onClick={() => visitTask(selectedOfficeStatus.task!)}
-                      >
-                        {selectedOfficeStatus.taskText}
-                      </button>
-                    ) : (
-                      <span className="office-detail-value">
-                        {selectedOfficeStatus.taskText}
-                      </span>
-                    )}
-                  </div>
-                  <div className="office-detail-row">
-                    <span className="office-detail-label">权限边界</span>
-                    <span
-                      className={
-                        "office-perm-badge " +
-                        (botPermissionInfo(selectedOfficeBot).writable
-                          ? "rw"
-                          : "ro")
-                      }
-                    >
-                      {botPermissionInfo(selectedOfficeBot).label}
-                    </span>
-                  </div>
-                  {selectedOfficeStatus.state === "work" &&
-                    extractBotLiveSnippet(selectedOfficeStatus) && (
-                      <div className="office-detail-row">
-                        <span className="office-detail-label">实时进展</span>
-                        <span className="office-live-snippet">
-                          {extractBotLiveSnippet(selectedOfficeStatus)}
-                        </span>
-                      </div>
-                    )}
-                  <div className="office-detail-row">
-                    <span className="office-detail-label">信用</span>
-                    <span className="office-detail-value">
-                      {selectedOfficeBot.creditScore} 分 · 已完成{" "}
-                      {selectedOfficeBot.stats.completed} 项
-                      {selectedOfficeBot.creditScore >= 100 ? " · 近期稳定" : ""}
-                    </span>
-                  </div>
-                </div>
-
-                <p className="office-detail-desc">
-                  {selectedOfficeBot.description}
-                </p>
-
-                <p className="office-detail-note">
-                  {selectedOfficeStatus.disabled
-                    ? "该同事已停用，可在卡片视图中重新启用。"
-                    : selectedOfficeStatus.isDecision
-                      ? "正在等你决策。"
-                      : selectedOfficeStatus.state === "wait"
-                        ? "通道暂停，可打开任务查看详情。"
-                        : selectedOfficeStatus.state === "work"
-                          ? "正在干活，完成后进待我决策。"
-                          : "空闲，可直接派活。"}
-                </p>
-
-                <div className="office-detail-actions">
-                  <button
-                    type="button"
-                    className="office-btn-primary"
-                    disabled={selectedOfficeStatus.disabled}
-                    title={
-                      selectedOfficeStatus.disabled
-                        ? "已停用，请先在卡片视图启用"
-                        : `给 ${selectedOfficeBot.name} 派活`
-                    }
-                    onClick={() => assignBotTask(selectedOfficeBot)}
-                  >
-                    派活
-                  </button>
-                  {selectedOfficeStatus.isDecision && (
-                    <button
-                      type="button"
-                      className="office-btn-secondary"
-                      onClick={openApprovals}
-                    >
-                      去待我决策
-                    </button>
-                  )}
-                  {selectedOfficeStatus.state === "wait" &&
-                    !selectedOfficeStatus.isDecision &&
-                    selectedOfficeStatus.task && (
-                      <button
-                        type="button"
-                        className="office-btn-secondary"
-                        onClick={() => visitTask(selectedOfficeStatus.task!)}
-                      >
-                        查看任务
-                      </button>
-                    )}
-                </div>
-              </section>
-              <section className="d-rsec" aria-label="返回概览">
-                <button
-                  type="button"
-                  className="d-rsec-link"
-                  onClick={() => setSelectedOfficeBotId("")}
-                >
-                  返回团队概览
-                </button>
-              </section>
-            </>
-          ) : (
           <>
             <section className="d-rsec" aria-label="在岗概览">
               <div className="office-overview-kv">
-                <span>
-                  <strong>{enabled.length}</strong> 位同事在岗
-                </span>
-                <span>
-                  <strong>{officeWorkingCount}</strong> 位正在工作
-                </span>
-                <span>
-                  <strong>{approvalCount}</strong> 项等你决策
-                </span>
+                <span title={staff.hint}>{staff.label}</span>
+                <span>{workspacePulse}</span>
                 <span>
                   今日进展 <strong>{todayDoneCount}</strong> 项已完成
                 </span>
               </div>
-              {teamViewMode === "office" && (
-                <p className="office-overview-hint">
-                  点办公室里任意一位同事，这里显示岗位、当前任务与信用。
-                </p>
-              )}
               {approvalCount > 0 && (
                 <button
                   type="button"
                   className="d-rsec-cta"
                   onClick={openApprovals}
                 >
-                  去待我决策（{approvalCount}）
+                  去待我决策
                   <ChevronRight size={13} />
                 </button>
               )}
-            </section>
-            <section className="d-rsec" aria-label="小队分布">
-              <div className="d-rsec-head">
-                <span>小队分布</span>
-                <small>{squads.length} 个</small>
-              </div>
-              <div className="d-feed-list">
-                {squads.map((s) => {
-                  const ownBusy = running.filter(
-                    (t) => inferTaskSquad(t, squads)?.id === s.id,
-                  ).length;
-                  return (
-                    <ActivityRow
-                      key={s.id}
-                      icon={<Users />}
-                      title={s.name}
-                      subtitle={`${s.members.length} 位成员${ownBusy ? ` · 忙 ${ownBusy}` : ""}`}
-                      onClick={() => selectSquad(s)}
-                    />
-                  );
-                })}
-              </div>
             </section>
             <section className="d-rsec" aria-label="信用规则">
               <details className="d-rule-fold">
@@ -3132,7 +2660,6 @@ export function Desk(props: Props) {
               </details>
             </section>
           </>
-          )
         ) : view === "memory" ? (
           <>
             <section className="d-rsec" aria-label="记忆分布">
@@ -3308,13 +2835,13 @@ export function Desk(props: Props) {
               {running.length > 0 ? (
                 <div className="d-feed-list">
                   {running.slice(0, 6).map((t) => {
-                    const sq = inferTaskSquad(t, squads);
+                    const sq = projects.find(p => p.id === t.projectId);
                     return (
                       <ActivityRow
                         key={t.taskId}
                         icon={taskFeedIcon(t)}
                         title={title(t)}
-                        subtitle={[sq?.shortName, taskShortStatus(t)]
+                        subtitle={[sq?.name, taskShortStatus(t)]
                           .filter(Boolean)
                           .join(" · ")}
                         meta={time(t.updatedAt)}
@@ -3329,250 +2856,12 @@ export function Desk(props: Props) {
               )}
             </section>
           </>
-        ) : (
-          <>
-            <section className="d-rsec" aria-label="小队配置">
-              <div className="d-rsec-head">
-                <span>小队配置</span>
-                <small>
-                  {activeSquad ? `${activeSquad.members.length}人` : "未配置"}
-                </small>
-              </div>
-              <div className="d-rgroup">
-                <div className="d-cfg-row">
-                  <span className="d-cfg-ic" aria-hidden="true">
-                    <Briefcase />
-                  </span>
-                  <div className="d-cfg-body">
-                    <span className="d-cfg-label">关联项目</span>
-                    <Select
-                      variant="ghost"
-                      className="d-kv-picker"
-                      ariaLabel="小队关联项目"
-                      value={currentProjectDir}
-                      disabled={!activeSquad}
-                      maxMenuWidth={280}
-                      onChange={(val) => {
-                        if (val === CUSTOM_DIR_VALUE) {
-                          setCustomDirInput(currentProjectDir);
-                          setCustomDirOpen(true);
-                        } else if (activeSquad) {
-                          updateSquadProject(activeSquad.id, val);
-                          setCustomDirOpen(false);
-                        }
-                      }}
-                      options={[
-                        ...(!projectOptions.length
-                          ? [{ value: "", label: "未指定" }]
-                          : []),
-                        ...projectOptions.map((p) => ({
-                          value: p,
-                          label: projectName(p),
-                          title: p,
-                        })),
-                        {
-                          value: CUSTOM_DIR_VALUE,
-                          label: "+ 指定目录…",
-                          dividerBefore: true,
-                        },
-                      ]}
-                    />
-                    {customDirOpen && (
-                      <div className="d-inline-edit">
-                        <input
-                          className="d-inline-input"
-                          aria-label="自定义项目目录"
-                          placeholder="输入本机项目路径"
-                          value={customDirInput}
-                          onChange={(e) => setCustomDirInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              saveCustomDir();
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="d-inline-btn"
-                          onClick={saveCustomDir}
-                        >
-                          确定
-                        </button>
-                        <button
-                          type="button"
-                          className="d-inline-btn muted"
-                          onClick={() => setCustomDirOpen(false)}
-                        >
-                          取消
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="d-cfg-row">
-                  <span className="d-cfg-ic" aria-hidden="true">
-                    <GitBranch />
-                  </span>
-                  <div className="d-cfg-body">
-                    <span className="d-cfg-label">GitLab</span>
-                    <div className="d-cfg-repo">
-                      <span
-                        className={"d-cfg-val" + (!repoValue ? " muted" : "")}
-                        title={repoValue || "暂未绑定仓库地址"}
-                      >
-                        {repoValue || "未绑定，点击备注"}
-                      </span>
-                      <button
-                        type="button"
-                        className="d-kv-edit-btn"
-                        aria-label={repoValue ? "修改仓库备注" : "备注仓库地址"}
-                        onClick={() => {
-                          setRepoInput(repoValue);
-                          setRepoEditOpen((v) => !v);
-                        }}
-                      >
-                        <ChevronRight className="d-cfg-chev" />
-                      </button>
-                    </div>
-                    {repoEditOpen && (
-                      <div className="d-inline-edit">
-                        <input
-                          className="d-inline-input"
-                          aria-label="GitLab 仓库备注"
-                          placeholder="仅本地备注仓库地址"
-                          value={repoInput}
-                          onChange={(e) => setRepoInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              saveRepo();
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="d-inline-btn"
-                          onClick={saveRepo}
-                        >
-                          保存
-                        </button>
-                        <button
-                          type="button"
-                          className="d-inline-btn muted"
-                          onClick={() => setRepoEditOpen(false)}
-                        >
-                          取消
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="d-cfg-row">
-                  <span className="d-cfg-ic" aria-hidden="true">
-                    <FolderOpen />
-                  </span>
-                  <div className="d-cfg-body">
-                    <span className="d-cfg-label">工作目录</span>
-                    <span
-                      className={
-                        "d-cfg-val d-mono" +
-                        (!currentProjectDir ? " muted" : "")
-                      }
-                      title={currentProjectDir || "未指定"}
-                    >
-                      {middleEllipsisPath(currentProjectDir)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="d-cfg-row">
-                  <span className="d-cfg-ic" aria-hidden="true">
-                    <Cpu />
-                  </span>
-                  <div className="d-cfg-body">
-                    <span className="d-cfg-label">执行引擎</span>
-                    <span className="d-cfg-val" title={engineSummary}>
-                      {summarizeSquadEnginesShort(activeSquad)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="d-cfg-row">
-                  <span className="d-cfg-ic" aria-hidden="true">
-                    <Gauge />
-                  </span>
-                  <div className="d-cfg-body">
-                    <span className="d-cfg-label">执行预算</span>
-                    <span className="d-cfg-val">{budgetText}</span>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section className="d-rsec" aria-label="小队成员">
-              <div className="d-rsec-head">
-                <span>成员</span>
-                <small>
-                  {activeSquad ? `${activeSquad.members.length}人` : "0人"}
-                </small>
-              </div>
-              <div className="d-avatars sm">
-                {activeSquad?.members.map((m) => {
-                  const busyTask = running.find(
-                    (t) => (t.activeBotId || t.assignedBotId) === m.id,
-                  );
-                  return (
-                    <MemberAvatarItem
-                      key={m.id}
-                      bot={m}
-                      busyTask={busyTask}
-                      showDot
-                      showHint={`${m.name} · ${busyTask ? statuses[busyTask.status] : "空闲"}`}
-                      onClick={() => {
-                        if (busyTask) {
-                          visitTask(busyTask);
-                        } else {
-                          openMainChat();
-                          setDraftMention({
-                            name: m.name,
-                            nonce: Date.now(),
-                          });
-                        }
-                      }}
-                    />
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="d-rsec" aria-label="小队最近动态">
-              <div className="d-rsec-head">
-                <span>小队最近动态</span>
-                <i>{squadRecentTasks.length}</i>
-              </div>
-              {squadRecentTasks.length > 0 ? (
-                <div className="d-feed-list">
-                  {squadRecentTasks.map((t) => (
-                    <ActivityRow
-                      key={t.taskId}
-                      icon={taskFeedIcon(t)}
-                      title={title(t)}
-                      subtitle={taskShortStatus(t)}
-                      meta={time(t.updatedAt)}
-                      metaTitle={fullTime(t.updatedAt)}
-                      onClick={() => visitTask(t)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <p className="d-rsec-empty">暂无小队动态</p>
-              )}
-            </section>
-          </>
-        )}
+        ) : project ? (
+          <ProjectPanel data={data} project={project} edit={() => setEditing(project.id)} run={run}
+            selected={selectedOfficeBotId} select={handleSelectOfficeBot} assign={assignBotTask} visit={visitTask}
+            history={() => {setTaskFilter(project.id);setTaskGroup("全部");navigate("tasks");}}
+            memory={() => {setMemoryProject(project.id);navigate("memory");}} />
+        ) : <p className="d-rsec-empty">请从左侧添加项目</p>}
 
         {(view === "tasks" || (view === "desk" && centerMode === "chat")) && (
           <section className="d-rsec" aria-label="今日进展">
@@ -3584,19 +2873,19 @@ export function Desk(props: Props) {
               <>
                 <div className="d-feed-list">
                   {visibleTodayTasks.map((t) => {
-                    const sq = inferTaskSquad(t, squads);
+                    const sq = projects.find(p => p.id === t.projectId);
                     return (
                       <ActivityRow
                         key={t.taskId}
                         icon={taskFeedIcon(t)}
                         title={title(t)}
-                        subtitle={[sq?.shortName, taskShortStatus(t)]
+                        subtitle={[sq?.name, taskShortStatus(t)]
                           .filter(Boolean)
                           .join(" · ")}
                         meta={time(t.updatedAt)}
                         metaTitle={fullTime(t.updatedAt)}
                         active={task?.taskId === t.taskId}
-                        tooltip={`${title(t)} · ${sq?.name || "未归组"} · ${taskShortStatus(t)}`}
+                        tooltip={`${title(t)} · ${sq?.name || "未归属历史任务"} · ${taskShortStatus(t)}`}
                         onClick={() => visitTask(t)}
                       />
                     );
@@ -3622,7 +2911,7 @@ export function Desk(props: Props) {
                   className="d-rsec-link"
                   onClick={() => {
                     show("");
-                    navigate("tasks");
+                    taskCenter();
                   }}
                 >
                   任务中心
@@ -3655,7 +2944,7 @@ export function Desk(props: Props) {
                 id="desk-search"
                 ref={cmdInput}
                 aria-label="搜索"
-                placeholder="搜索小队、任务历史、讨论话题或快捷入口…"
+                placeholder="搜索项目、任务历史、讨论话题或快捷入口…"
                 value={cmdQuery}
                 onChange={(e) => {
                   setCmdQuery(e.target.value);
@@ -3701,7 +2990,7 @@ export function Desk(props: Props) {
               {!cmdItems.length ? (
                 <div className="d-cmd-empty">没有匹配的结果</div>
               ) : (
-                (["小队", "任务与历史", "讨论话题", "快捷入口"] as const).map(
+                (["项目", "任务与历史", "讨论话题", "快捷入口"] as const).map(
                   (group) => {
                     const grouped = cmdItems
                       .map((item, idx) => ({ item, idx }))
@@ -3714,6 +3003,7 @@ export function Desk(props: Props) {
                           <button
                             type="button"
                             key={item.id}
+                            title={item.path}
                             data-active={idx === activeCmdIndex ? "true" : undefined}
                             disabled={item.disabled}
                             className={
@@ -3753,14 +3043,36 @@ export function Desk(props: Props) {
         />
       )}
 
+      {adding && <ProjectForm create={adding === "create"} hint={adding === "create" ? "" : adding}
+        run={run} busy={busy} submit={importPath} close={() => setAdding("")}/>}
+      {copyPath && <Modal title="复制项目路径" close={() => setCopyPath("")}>
+        <p>无法自动复制，请手动复制项目路径。</p>
+        <input className="w-full" readOnly autoFocus value={copyPath} onFocus={e => e.target.select()}/>
+      </Modal>}
+      {importing && <Modal title="导入历史目录" close={() => setImporting(false)}>
+        <div className="p-legacy">
+          {legacy.map(dir => <button key={dir} disabled={busy} title={dir}
+            onClick={() => void run(() => importPath(dir))}>{dir}</button>)}
+          <div className="actions">
+            <button disabled={busy} onClick={() => { finishMigration(); setLegacy([]); setImporting(false); }}>跳过导入</button>
+            {legacy.length > 1 && <button className="primary" disabled={busy} onClick={() => void run(async () => {
+              const failed: string[] = [];
+              for (const dir of legacy) {
+                try { await importPath(dir); } catch { failed.push(dir); }
+              }
+              if (failed.length) throw Error("无法导入目录 " + failed.join("、"));
+            })}>全部导入</button>}
+          </div>
+        </div>
+      </Modal>}
+      {editedProject && <ProjectEditor data={data} project={editedProject} busy={busy} run={run}
+        close={() => setEditing("")} removed={() => projectRemoved(editedProject.id)} />}
       {envSetupOpen && (
         <EnvSetupModal
           data={data}
-          currentProjectDir={currentProjectDir}
           busy={busy}
           readOnly={readOnly}
           run={run}
-          onSaveProjectDir={applyProjectDirToAllSquads}
           close={() => setEnvSetupOpen(false)}
         />
       )}

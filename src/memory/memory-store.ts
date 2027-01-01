@@ -113,9 +113,11 @@ export function projectNamespace(labelOrSlug: string): string {
 export function resolveNamespace(input: {
   scope: MemoryScope;
   namespace?: string;
+  projectId?: string;
   projectLabel?: string;
   botId?: string;
 }): string {
+  if (input.scope === "project" && input.projectId) return "project:" + input.projectId;
   if (input.namespace?.trim()) return input.namespace.trim();
   if (input.scope === "team") return teamNamespace();
   if (input.scope === "bot" && input.botId?.trim()) return botNamespace(input.botId);
@@ -262,6 +264,7 @@ export async function addMemoryRecord(input: AddMemoryInput): Promise<MemoryReco
     id: `mem-${randomUUID().slice(0, 8)}`,
     scope: input.scope,
     namespace,
+    projectId: input.projectId,
     projectLabel: input.projectLabel?.trim() || undefined,
     botId: input.botId?.trim() || undefined,
     kind: input.kind,
@@ -285,7 +288,7 @@ export async function addMemoryRecord(input: AddMemoryInput): Promise<MemoryReco
   // Supermemory UPDATES 语义：若取代旧记忆，将旧记忆标为 isLatest=false 但保留用于审计溯源
   if (input.supersedesId) {
     const oldRec = all.find((r) => r.id === input.supersedesId);
-    if (oldRec) {
+    if (oldRec && oldRec.namespace === namespace && oldRec.projectId === input.projectId) {
       oldRec.isLatest = false;
       oldRec.supersededById = record.id;
       oldRec.updatedAt = now;
@@ -377,6 +380,17 @@ export function getNamespaceProfile(namespace: string): NamespaceProfile {
   };
 }
 
+function visibleTo(record: MemoryRecord, opts: MemorySearchOptions): boolean {
+  if (record.projectId && record.projectId !== opts.projectId) return false;
+  if (record.scope === "project") {
+    return !!opts.projectId && record.projectId === opts.projectId && record.namespace === "project:" + opts.projectId;
+  }
+  if (record.scope === "bot") {
+    return !!opts.botId && record.botId === opts.botId && record.namespace === botNamespace(opts.botId);
+  }
+  return record.scope === "team" && record.namespace === teamNamespace();
+}
+
 export async function searchMemories(
   query: string,
   opts: MemorySearchOptions = {},
@@ -388,6 +402,7 @@ export async function searchMemories(
   const includeHistory = Boolean(opts.includeHistory);
 
   const candidates = all.filter((r) => {
+    if (!visibleTo(r, opts)) return false;
     if (!includeHistory && !isMemoryActive(r, nowMs)) return false;
     if (includeHistory && r.forgotten) return false;
     if (opts.namespaces && opts.namespaces.length > 0 && !opts.namespaces.includes(r.namespace)) {
@@ -497,7 +512,7 @@ export async function searchMemories(
   const top = scored.slice(0, limit);
 
   const activeById = new Map(
-    all.filter((r) => isMemoryActive(r, nowMs)).map((r) => [r.id, r]),
+    candidates.filter((r) => isMemoryActive(r, nowMs)).map((r) => [r.id, r]),
   );
 
   return top.map((hit) => {
@@ -528,6 +543,7 @@ export async function searchMemories(
  * - 严格控字数（默认 <= 700 字），并递增被召回条目的 recallCount。
  */
 export async function buildMemoryContextBlock(params: {
+  projectId?: string;
   query: string;
   botId?: string;
   maxChars?: number;
@@ -541,6 +557,7 @@ export async function buildMemoryContextBlock(params: {
     limit: 6,
     includeRelated: true,
     botId: params.botId,
+    projectId: params.projectId,
   });
 
   const usedIds = new Set<string>();
@@ -549,7 +566,7 @@ export async function buildMemoryContextBlock(params: {
   const pushSection = (header: string, items: readonly MemoryRecord[], maxItems: number): void => {
     const picked: MemoryRecord[] = [];
     for (const item of items) {
-      if (usedIds.has(item.id)) continue;
+      if (!visibleTo(item, params) || usedIds.has(item.id)) continue;
       usedIds.add(item.id);
       picked.push(item);
       if (picked.length >= maxItems) break;

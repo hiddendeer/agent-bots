@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Plus, Pin, Activity, SlidersHorizontal, FileSearch, Bug } from "lucide-react";
+import { Plus, Pin, Activity, SlidersHorizontal } from "lucide-react";
 import {
   engineStatus,
   useEngineDetection,
@@ -26,7 +26,7 @@ import {
   Tabs,
   field,
 } from "./kit";
-import { engineLabel, summarizeBotTools } from "./squads";
+import { engineLabel, summarizeBotTools, readableStep, roster, summarizeWorkspacePulse } from "./squads";
 import {
   defaultAvatarForRole,
   PRESET_AVATARS,
@@ -34,7 +34,7 @@ import {
   resolveBotAvatarUrl,
   resolvePresetAvatarBySeed,
 } from "./avatars";
-import { OfficeView, resolveBotOfficeStatus } from "./OfficeView";
+import { resolveBotOfficeStatus } from "./OfficeView";
 
 type Props = {
   data: Data;
@@ -67,7 +67,7 @@ const TOOL_OPTIONS: [string, string][] = [
 const ALL_TOOL_KEYS = TOOL_OPTIONS.map(([k]) => k);
 const READONLY_TOOLS = ["read", "grep", "find", "ls"];
 
-const DEFAULT_ACP_PRESETS = [
+export const DEFAULT_ACP_PRESETS = [
   {
     id: "codex-acp",
     label: "Codex CLI",
@@ -797,6 +797,7 @@ export function BotForm({
 function BotDetailModal({
   bot: b,
   busyTask,
+  activity,
   close,
   onEdit,
   onOpenTask,
@@ -804,6 +805,7 @@ function BotDetailModal({
 }: {
   bot: Bot;
   busyTask?: { taskId: string; title?: string; requirement?: string };
+  activity: string;
   close: () => void;
   onEdit: () => void;
   onOpenTask: (id: string) => void;
@@ -844,7 +846,7 @@ function BotDetailModal({
               }}
             >
               <span className="team-busy-dot" />
-              进行中
+              {activity}
             </button>
           ) : (
             <span className="team-status-tag">
@@ -965,115 +967,32 @@ export function Team({
   run,
   busy,
   open,
-  viewMode: controlledViewMode,
-  onViewModeChange,
-  selectedBotId,
-  onSelectBot,
   onOpenEnvSetup,
-  onQuickStart,
 }: Props & {
-  viewMode?: "office" | "cards";
-  onViewModeChange?: (mode: "office" | "cards") => void;
-  selectedBotId?: string;
-  onSelectBot?: (botId: string) => void;
   onOpenEnvSetup?: () => void;
-  onQuickStart?: (mode: "prd-review" | "code-and-verify") => void;
 }) {
   const [edit, set] = useState<Bot | null>();
   const [detail, setDetail] = useState<Bot | null>();
-  const [localViewMode, setLocalViewMode] = useState<"office" | "cards">(() => {
-    try {
-      return localStorage.getItem("pi-workbench-team-view") === "cards"
-        ? "cards"
-        : "office";
-    } catch {
-      return "office";
-    }
-  });
-  const viewMode = controlledViewMode ?? localViewMode;
-  const switchView = (next: "office" | "cards") => {
-    if (onViewModeChange) {
-      onViewModeChange(next);
-    } else {
-      setLocalViewMode(next);
-      try {
-        localStorage.setItem("pi-workbench-team-view", next);
-      } catch {
-        // 忽略受限环境写入失败
-      }
-    }
-  };
   const bots = data.bots.filter((b) =>
     match(query, b.name, b.id, b.tags, b.description),
   );
-  const officeBots = bots.filter((b) => b.enabled);
-  const runningTasks = data.tasks.filter((t) => t.status === "RUNNING");
-  const enabledCount = data.bots.filter((b) => b.enabled).length;
+  const staff = roster(data.bots);
   const acpCount = data.bots.filter(
     (b) => b.enabled && b.backend?.type === "acp-stdio",
   ).length;
-  const officeStatuses = data.bots
-    .filter((b) => b.enabled)
-    .map((b) => resolveBotOfficeStatus(b, data.tasks));
-  const workingCount = officeStatuses.filter((s) => s.state === "work").length;
-  const waitingCount = officeStatuses.filter((s) => s.state === "wait").length;
+  const pulse = summarizeWorkspacePulse(data.tasks, data.bots, data.tasks.filter(t => t.status === "IN_REVIEW").length);
   return (
     <>
       <div className="heading">
         <div>
           <h1>AI 同事</h1>
-          {viewMode === "office" ? (
-            <p className="team-subhead">
-              {enabledCount} 位在岗
-              {acpCount > 0 ? ` · ${acpCount} 位本地 ACP` : " · 内置引擎"} · 点人物查看详情 / 派活
-              <span className="office-legend" aria-label="状态图例">
-                <span className="office-legend-item">
-                  <i className="office-legend-dot work" />
-                  干活中{workingCount > 0 ? ` ${workingCount}` : ""}
-                </span>
-                <span className="office-legend-item">
-                  <i className="office-legend-dot wait" />
-                  等你决策{waitingCount > 0 ? ` ${waitingCount}` : ""}
-                </span>
-                <span className="office-legend-item">
-                  <i className="office-legend-dot idle" />
-                  空闲
-                </span>
-              </span>
-            </p>
-          ) : (
-            <p className="team-subhead">
-              共 {data.bots.length} 位同事 · {enabledCount} 位已启用
+            <p className="team-subhead" title={staff.hint}>
+              {staff.label}
               {acpCount > 0 ? ` · ${acpCount} 位本地 ACP` : ""} ·{" "}
-              {workingCount > 0 ? `${workingCount} 位进行中` : "全部空闲"}
+              {pulse}
             </p>
-          )}
         </div>
         <div className="team-heading-ops">
-          <div
-            className="team-view-toggle"
-            role="tablist"
-            aria-label="AI 同事视图切换"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === "office"}
-              className={viewMode === "office" ? "on" : ""}
-              onClick={() => switchView("office")}
-            >
-              办公室视图
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === "cards"}
-              className={viewMode === "cards" ? "on" : ""}
-              onClick={() => switchView("cards")}
-            >
-              卡片视图
-            </button>
-          </div>
           {onOpenEnvSetup && (
             <Action
               icon={<SlidersHorizontal size={14} />}
@@ -1087,60 +1006,10 @@ export function Team({
           </Action>
         </div>
       </div>
-      {viewMode === "office" && (onQuickStart || (onOpenEnvSetup && acpCount === 0)) && (
-        <div className="office-quickstart-bar" aria-label="快速开跑">
-          {onOpenEnvSetup && acpCount === 0 && (
-            <button
-              type="button"
-              className="office-qs-pill env"
-              onClick={onOpenEnvSetup}
-            >
-              <SlidersHorizontal size={14} />
-              一键连接本机 Codex / Antigravity
-            </button>
-          )}
-          {onQuickStart && (
-            <>
-              <button
-                type="button"
-                className="office-qs-pill"
-                onClick={() => onQuickStart("prd-review")}
-              >
-                <FileSearch size={14} />
-                评审一份需求文档
-                <small>只读</small>
-              </button>
-              <button
-                type="button"
-                className="office-qs-pill"
-                onClick={() => onQuickStart("code-and-verify")}
-              >
-                <Bug size={14} />
-                修完一个 Bug 并验收
-                <small>含复核</small>
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      {viewMode === "office" ? (
-        officeBots.length ? (
-          <OfficeView
-            bots={bots}
-            tasks={data.tasks}
-            selectedBotId={selectedBotId}
-            onSelectBot={(id) => onSelectBot?.(id)}
-          />
-        ) : (
-          <Empty>暂无已启用的 AI 同事，请切到卡片视图启用</Empty>
-        )
-      ) : (
       <div className="cards">
         {bots.map((b) => {
           const path = "bots/" + urlId(b.id);
-          const busyTask = runningTasks.find(
-            (t) => (t.activeBotId || t.assignedBotId) === b.id,
-          );
+          const { task: busyTask, label } = resolveBotOfficeStatus(b, data.tasks);
           const engName = engineLabel(b.backend?.type, b.backend?.preset);
           const isAcp = b.backend?.type === "acp-stdio";
           return (
@@ -1175,7 +1044,7 @@ export function Team({
                     onClick={() => open(busyTask.taskId)}
                   >
                     <span className="team-busy-dot" />
-                    进行中
+                    {label}
                   </button>
                 ) : (
                   <span className="team-status-tag">
@@ -1244,14 +1113,12 @@ export function Team({
           );
         })}
       </div>
-      )}
-      {viewMode === "cards" && !bots.length && <Empty>暂无匹配的 AI 同事</Empty>}
+      {!bots.length && <Empty>暂无匹配的 AI 同事</Empty>}
       {detail && (
         <BotDetailModal
           bot={data.bots.find((x) => x.id === detail.id) || detail}
-          busyTask={runningTasks.find(
-            (t) => (t.activeBotId || t.assignedBotId) === detail.id,
-          )}
+          busyTask={resolveBotOfficeStatus(detail, data.tasks).task}
+          activity={resolveBotOfficeStatus(detail, data.tasks).label}
           close={() => setDetail(null)}
           onEdit={() => set(detail)}
           onOpenTask={open}
@@ -1270,10 +1137,11 @@ export function Team({
     </>
   );
 }
-export function Memory({ data, query, run, busy }: Props) {
-  const [tab, change] = useState("全部"),
+export function Memory({ data, query, run, busy, initialProject }: Props & { initialProject?: string }) {
+  const [projectId, filterProject] = useState(initialProject || "");
+  const [tab, change] = useState(initialProject ? "项目" : "全部"),
     [adding, add] = useState(false),
-    [scope, select] = useState("team"),
+    [scope, select] = useState(initialProject ? "project" : "team"),
     [kind, setKind] = useState("static");
   const botName = (id?: string) =>
     id ? data.bots.find((b) => b.id === id)?.name || id : "共享记忆";
@@ -1282,6 +1150,7 @@ export function Memory({ data, query, run, busy }: Props) {
       .filter(
         (m) =>
           (tab === "全部" || scopeNames[m.scope] === tab) &&
+          (tab !== "项目" || !projectId || m.projectId === projectId) &&
           match(query, m.content, m.tags, m.projectLabel, m.botId),
       )
       .sort((a, b) => Number(b.pinned) - Number(a.pinned)) || [];
@@ -1298,6 +1167,8 @@ export function Memory({ data, query, run, busy }: Props) {
         active={tab}
         change={change}
       />
+      {tab === "项目" && <Select variant="field" ariaLabel="项目记忆筛选" value={projectId}
+        onChange={filterProject} options={[{value:"",label:"全部项目"}, ...data.projects.map(p => ({value:p.id,label:p.name}))]} />}
       <div className="cards">
         {list.map((m) => {
           const path = "memories/" + urlId(m.id);
@@ -1305,7 +1176,7 @@ export function Memory({ data, query, run, busy }: Props) {
             <article className="sheet" key={m.id}>
               <h3>
                 {m.pinned && <Pin size={15} />} {scopeNames[m.scope]} ·{" "}
-                {m.projectLabel || botName(m.botId)}
+                {data.projects.find(p => p.id === m.projectId)?.name || m.projectLabel || botName(m.botId)}
               </h3>
               <p>{m.content}</p>
               {m.tags.length > 0 && <small>{m.tags.join(" · ")}</small>}
@@ -1368,7 +1239,12 @@ export function Memory({ data, query, run, busy }: Props) {
             </div>
             {scope === "bot" && <BotSelect data={data} />}
             {scope === "project" && (
-              <Field name="projectLabel" required label="项目名称 *" />
+              <label className="form-field">所属项目
+                <select name="projectId" required defaultValue={projectId}>
+                  <option value="">选择项目</option>
+                  {data.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
             )}
             <Field name="content" label="记忆内容 *" required area={4} />
             <details className="form-advanced">
@@ -1656,7 +1532,7 @@ export function Stream({ data, query, open }: Props) {
               <Activity size={16} />
             </span>
             <span className="min-w-0">
-              <strong>{s.title}</strong>
+              <strong>{readableStep(s).title}</strong>
               <small className="block truncate">
                 {title(t)} · {botName(s.botId)} · {stepStatusLabel(s.status)}
               </small>

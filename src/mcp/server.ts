@@ -1,3 +1,4 @@
+import { addProject, createProject, changeProject, listProjects, requireProject } from "../blackboard/project-store.ts";
 import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -82,6 +83,7 @@ import {
 import {
   abortBlackboardTask,
   approveBlackboardTask,
+  resolveArbitration,
   deleteBlackboardTask,
   emitBotsUpdate,
   getActiveTaskSummary,
@@ -93,6 +95,7 @@ import {
   rerunBlackboardTask,
   resumePausedInfraTasks,
   submitBlackboardTask,
+  publishProjects,
   submitTaskOnce,
   LobbyMessageNotFound,
   subscribeWorkbenchEvents,
@@ -131,14 +134,15 @@ function createRdMcpServer(): McpServer {
           .array(z.string())
           .optional()
           .describe("可选能力标签，用于 0 Token 硬筛选与定标"),
+        projectId: z.string().min(1).optional(),
         cwd: z
           .string()
           .optional()
           .describe("可选工作区目录路径"),
       },
     },
-    async ({ mode, requirement, requiredTags, cwd }) => {
-      const record = await submitBlackboardTask({ mode, requirement, requiredTags, cwd });
+    async ({ mode, requirement, requiredTags, cwd, projectId }) => {
+      const record = await submitBlackboardTask({ mode, requirement, requiredTags, cwd, projectId });
       const payload = {
         taskId: record.taskId,
         status: record.status,
@@ -504,6 +508,7 @@ async function handleApiRequest(
     };
 
     sendEvent("snapshot", {
+      projects: listProjects(true),
       overview: buildOverview(),
       tasks: listBlackboardTasks(100),
       lobby: getLobbySnapshot(),
@@ -781,6 +786,7 @@ async function handleApiRequest(
       const rawKind = typeof body.kind === "string" ? body.kind : "static";
       const kind: MemoryKind =
         rawKind === "dynamic" || rawKind === "lesson" ? rawKind : "static";
+      const projectId = scope === "project" && typeof body.projectId === "string" ? requireProject(body.projectId).id : undefined;
       const projectLabel =
         typeof body.projectLabel === "string" && body.projectLabel.trim()
           ? body.projectLabel.trim()
@@ -797,6 +803,7 @@ async function handleApiRequest(
           sourceLabel: "手动提炼入库",
           defaultScope: scope,
           defaultKind: kind,
+          projectId,
           defaultProjectLabel: projectLabel,
           defaultBotId: botId,
           lockScope: true,
@@ -809,6 +816,7 @@ async function handleApiRequest(
 
       const record = await getActiveMemoryProvider().addRecord({
         scope,
+        projectId,
         projectLabel,
         botId,
         kind,
@@ -836,6 +844,7 @@ async function handleApiRequest(
       const botId = typeof body.botId === "string" && body.botId.trim() ? body.botId.trim() : undefined;
       const limit = Number(body.limit) || 8;
       const hits = await getActiveMemoryProvider().search(query, {
+        projectId: typeof body.projectId === "string" ? body.projectId : undefined,
         botId,
         limit,
         includeRelated: true,
@@ -1151,6 +1160,32 @@ async function handleApiRequest(
   }
 
   // ===== 任务管理 API =====
+  const projectRoute = pathname.match(/^\/api\/projects(?:\/([a-zA-Z0-9_-]+))?$/);
+  if (projectRoute) {
+    try {
+      const id = projectRoute[1];
+      let project;
+      if (id === "create" && method === "POST") {
+        const body = await readJsonBody(req);
+        project = await createProject(typeof body.parentPath === "string" ? body.parentPath : "",
+          typeof body.folderName === "string" ? body.folderName : "");
+      } else if (!id && method === "POST") {
+        const body = await readJsonBody(req);
+        project = await addProject(typeof body.rootPath === "string" ? body.rootPath : "");
+      } else if (id && (method === "PATCH" || method === "DELETE")) {
+        project = changeProject(id, method === "DELETE" ? null : await readJsonBody(req));
+      } else if (id || method !== "GET") {
+        writeJson(res, 405, { error: "不支持的项目操作" });
+        return true;
+      }
+      if (method !== "GET") publishProjects();
+      writeJson(res, 200, { project, projects: listProjects(true) });
+    } catch (err) {
+      writeJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
   if (pathname === "/api/tasks" && method === "GET") {
     writeJson(res, 200, { tasks: listBlackboardTasks(100) });
     return true;
@@ -1200,12 +1235,14 @@ async function handleApiRequest(
         },
         acceptanceCriteria,
         requireReview: body.requireReview !== false,
+        projectId: body.projectId === undefined ? undefined : String(body.projectId),
+        targetBotId: typeof body.targetBotId === "string" ? body.targetBotId : undefined,
         cwd: typeof body.cwd === "string" ? body.cwd : undefined,
       });
       if (sourceLobby && !result.deduplicated) {
         emitLobbyUpdate();
         const draft = result.topic?.messages.find((m) => m.id === sourceLobby.messageId)?.taskDraft;
-        if (draft) void ingestDistilledTaskMemory(draft, sourceLobby.topicId).catch(() => {});
+        if (draft) void ingestDistilledTaskMemory(draft, sourceLobby.topicId, result.task.projectId).catch(() => {});
       }
       writeJson(res, result.deduplicated ? 200 : 201, {
         ...result,
@@ -1219,7 +1256,7 @@ async function handleApiRequest(
     return true;
   }
 
-  const taskMatch = pathname.match(/^\/api\/tasks\/([a-zA-Z0-9_-]+)(?:\/(abort|approve|reject|rerun))?$/);
+  const taskMatch = pathname.match(/^\/api\/tasks\/([a-zA-Z0-9_-]+)(?:\/(abort|approve|reject|rerun|clarify|reassign|skip))?$/);
   if (taskMatch) {
     const taskId = taskMatch[1];
     const action = taskMatch[2];
@@ -1241,6 +1278,20 @@ async function handleApiRequest(
         return true;
       }
       writeJson(res, 200, { ok: true, taskId });
+      return true;
+    }
+
+    if ((action === "clarify" || action === "reassign" || action === "skip") && method === "POST") {
+      try {
+        const body = await readJsonBody(req);
+        const task = await resolveArbitration(taskId, action, {
+          feedback: typeof body.feedback === "string" ? body.feedback.trim() : "",
+          targetBotId: typeof body.targetBotId === "string" ? body.targetBotId.trim() : "",
+        });
+        writeJson(res, task ? 200 : 404, task ? { task } : { error: "未找到该任务" });
+      } catch (err) {
+        writeJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
       return true;
     }
 

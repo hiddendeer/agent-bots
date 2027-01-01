@@ -1,16 +1,19 @@
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listBots } from "../blackboard/bot-store.ts";
+import { defaultsInstruction } from "../blackboard/task-policy.ts";
+import { requireProject } from "../blackboard/project-store.ts";
+import { eligibleMember, EnginePermissionError, listBots, resolveBotAccess } from "../blackboard/bot-store.ts";
 import { loadConfig } from "../config/env.ts";
 import { buildMemoryContextBlock } from "../memory/index.ts";
-import { runAcpTask } from "./acp-runner.ts";
+import { killProcessTree, runAcpTask } from "./acp-runner.ts";
 import {
   classifyError,
   getChannelSpec,
   InfraExecutionError,
   type ModelChannelSpec,
   recordChannelFailure,
+  requireModelKey,
   recordChannelSuccess,
   selectPreferredChannel,
 } from "./llm-resilience.ts";
@@ -54,26 +57,42 @@ export async function executeBotTask(req: ExtendedPiRunRequest): Promise<PiRunRe
 
   // 自动召回「团队共识 + 项目上下文 + 该 AI同事个人历史教训」并注入系统提示词
   const memCtx = await buildMemoryContextBlock({
+    projectId: ctx?.project?.id,
     query: req.prompt.slice(0, 600),
     botId: req.botId,
     maxChars: 650,
     touchRecall: true,
   }).catch(() => ({ text: "", recalledIds: [] }));
-  const enrichedReq: ExtendedPiRunRequest = memCtx.text
+  let enrichedReq: ExtendedPiRunRequest = memCtx.text
     ? {
         ...req,
         roleSystemPrompt: `${req.roleSystemPrompt}\n\n## 团队记忆与你的历史经验（执行任务时务必参考并遵守）\n${memCtx.text}`,
       }
     : req;
 
+  if (ctx?.useDefaults) {
+    enrichedReq = { ...enrichedReq, prompt: `${enrichedReq.prompt}\n\n${defaultsInstruction}` };
+  }
+
   // 根据 AI同事持久化配置路由执行引擎（pi-sdk / acp-stdio / 预留 pi-remote）
   const botProfile = listBots({ includeDisabled: true }).find((b) => b.id === req.botId);
-  const backend = botProfile?.backend;
+  const project = ctx?.project && requireProject(ctx.project.id);
+  const { backend, readOnly } = resolveBotAccess(botProfile, project, ctx?.allowWrite !== false);
+  if (project && (!botProfile || !eligibleMember(botProfile, project))) {
+    throw new EnginePermissionError("同事未获本项目执行权限，请检查项目团队与可写工具。");
+  }
+  if (project || readOnly) {
+    enrichedReq = {
+      ...enrichedReq,
+      cwd: project?.rootPath ?? req.cwd,
+      tools: readOnly ? req.tools.filter(t => ["read", "ls", "grep", "find"].includes(t)) : req.tools,
+    };
+  }
   if (backend?.type === "acp-stdio") {
     try {
       return await runAcpTask({
         ...enrichedReq,
-        backend,
+        backend: project ? { ...backend, cwd: project.rootPath } : backend,
         onEvent: mergedOnEvent,
         signal,
         onWorkerStart: ctx?.onWorkerStart,
@@ -121,7 +140,7 @@ export async function executeBotTask(req: ExtendedPiRunRequest): Promise<PiRunRe
     }
     return runInIsolatedProcess(
       channelReq,
-      cfg.projectRoot,
+      channelReq.cwd,
       cfg.piTaskTimeoutMs,
       signal,
       ctx?.onWorkerStart,
@@ -143,6 +162,7 @@ export async function executeBotTask(req: ExtendedPiRunRequest): Promise<PiRunRe
       throw new Error(`任务已人工中止（${req.botId}）`);
     }
     try {
+      requireModelKey(spec.apiKey, spec.id);
       const result = await runOnChannel(spec);
       recordChannelSuccess(spec.id);
       return result;
@@ -210,11 +230,7 @@ function runInIsolatedProcess(
     let killedByTimeout = false;
     let killedByAbort = false;
 
-    const killChild = (): void => {
-      if (!child.killed) {
-        child.kill();
-      }
-    };
+    const killChild = (): void => killProcessTree(child);
 
     const onAbort = (): void => {
       killedByAbort = true;

@@ -29,9 +29,11 @@ const (
 )
 
 const (
-	ServiceIDGoDaemon         = "agent-bots-pi-go-daemon"
-	CodeNodeBackendDisabled   = "NODE_BACKEND_DISABLED"
+	ServiceIDGoDaemon       = "agent-bots-pi-go-daemon"
+	CodeNodeBackendDisabled = "NODE_BACKEND_DISABLED"
 )
+
+var projectOpenRe = regexp.MustCompile(`^/api/projects/([a-zA-Z0-9_-]+)/open-folder$`)
 
 var distAssetRe = regexp.MustCompile(`^/(?:assets|avatars)/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\.(js|css|webp|png|jpg|jpeg|svg|ico)$`)
 
@@ -242,6 +244,35 @@ func (s *Server) handleProtected(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	method := r.Method
 
+	open := projectOpenRe.FindStringSubmatch(path)
+	if method == http.MethodPost && (path == "/api/projects/pick-folder" || open != nil) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil || !auth.IsLoopbackHost(host) || !auth.IsLoopbackHost(s.cfg.BindHost) ||
+			s.cfg.Auth.Mode() != auth.ModeStrict || s.cfg.BackendMode != BackendGoHybrid ||
+			r.Header.Get("X-Guse-Desktop") != "webview" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "仅限已鉴权的本地桌面端操作目录"})
+			return
+		}
+		if open != nil {
+			// Only accept an association ID. Never pass a client-supplied path to the shell.
+			dir, err := s.reader.projectDirectory(open[1])
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			} else if err := openFolder(dir); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "无法打开项目目录，请检查目录权限"})
+			} else {
+				writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			}
+			return
+		}
+		dir, err := pickFolder()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		} else {
+			writeJSON(w, http.StatusOK, map[string]string{"rootPath": dir})
+		}
+		return
+	}
 	if path == "/api/auth/status" && method == http.MethodGet {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"auth":        s.cfg.Auth.Status(),
@@ -384,13 +415,13 @@ func (s *Server) handleAbpProbe(w http.ResponseWriter, r *http.Request) {
 		if !hasStarted {
 			hasStarted = true
 			currentRec = taskstore.TaskRecord{
-				TaskID: evt.TaskID,
-				Engine: evt.Engine,
-				Probe:  body.Probe,
-				Mode:   "readonly",
-				State:  taskstore.StateRunning,
+				TaskID:   evt.TaskID,
+				Engine:   evt.Engine,
+				Probe:    body.Probe,
+				Mode:     "readonly",
+				State:    taskstore.StateRunning,
 				ExitCode: -1,
-				CLI:    fmt.Sprintf("abp run --engine %s --probe %s --mode readonly --json", evt.Engine, body.Probe),
+				CLI:      fmt.Sprintf("abp run --engine %s --probe %s --mode readonly --json", evt.Engine, body.Probe),
 			}
 			_ = s.cfg.TaskStore.Upsert(currentRec)
 		}
@@ -487,6 +518,9 @@ func (s *Server) handleReadOnlySnapshotRoute(w http.ResponseWriter, r *http.Requ
 	switch path {
 	case "/api/overview":
 		writeJSON(w, http.StatusOK, s.reader.Overview(string(s.cfg.BackendMode), string(s.cfg.Auth.Mode())))
+		return true
+	case "/api/projects":
+		writeJSON(w, http.StatusOK, map[string]any{"projects": s.reader.Projects()})
 		return true
 	case "/api/tasks":
 		writeJSON(w, http.StatusOK, map[string]any{"tasks": s.reader.Tasks(100)})

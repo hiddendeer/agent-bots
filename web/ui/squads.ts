@@ -1,4 +1,5 @@
-import { modes, taskStatusLabel, type Bot, type Task } from "./data";
+import { canImplement } from "../../src/blackboard/task-policy";
+import { modes, taskStatusLabel, title, type Bot, type Task, type Project } from "./data";
 
 export interface Squad {
   id: string;
@@ -268,35 +269,86 @@ export function summarizeSquadEngines(
   return model ? `${label} · ${model}` : label;
 }
 
-export function summarizeWorkspacePulse(
-  tasks: Task[],
-  bots: Bot[],
-  approvalCount: number,
-): string {
-  const enabledIds = new Set(bots.filter((b) => b.enabled).map((b) => b.id));
-  const runningBots = new Set(
-    tasks
-      .filter((t) => t.status === "RUNNING")
-      .map((t) => t.activeBotId || t.assignedBotId)
-      .filter((id): id is string => !!id && enabledIds.has(id)),
-  );
-  const runningCount = tasks.filter((t) => t.status === "RUNNING").length;
-  const pausedCount = tasks.filter((t) => t.status === "PAUSED_INFRA").length;
+export function projectLabel(p: Project, projects: Project[]) {
+  const ambiguous = p.name.length <= 4 || /^(?:test|temp|project|projects|demo|workspace|default)$/i.test(p.name)
+    || projects.some(other => other.id !== p.id && other.name === p.name);
+  return ambiguous ? `${p.name} · ${middleEllipsisPath(p.rootPath, 24)}` : p.name;
+}
+
+export function hasWriter(p: Project, bots: Bot[]) {
+  return bots.some(b => canImplement(b, p) && b.creditScore >= 90);
+}
+
+export function defaultProject(projects: Project[], bots: Bot[], selected?: string) {
+  const eligible = projects.filter(p => !p.isEmpty && hasWriter(p, bots));
+  return eligible.find(p => p.id === selected) || eligible[0] || (projects.length === 1 ? projects[0] : undefined);
+}
+
+export function roster(bots: Bot[]) {
+  const disabled = bots.filter(b => !b.enabled);
+  const count = bots.length - disabled.length;
+  return {
+    count, disabled: disabled.length,
+    label: `${count} 位在岗` + (disabled.length ? ` · ${disabled.length} 位已停用未入岗` : ""),
+    hint: disabled.length ? "已停用同事：" + disabled.map(b => b.name).join("、") : "全部同事已启用",
+  };
+}
+
+export type OfficeState = "work" | "wait" | "idle";
+export interface BotOfficeStatus {
+  state: OfficeState;
+  label: string;
+  taskText: string;
+  bubble: string;
+  task?: Task;
+  isDecision: boolean;
+  disabled: boolean;
+}
+
+const workLabels = {
+  IN_REVIEW: "等你决策", RUNNING: "工作中", QUEUED: "排队中", PAUSED_INFRA: "通道暂停",
+} as const;
+
+function involvesBot(t: Task, bot: Bot) {
+  // A requested candidate is not the owner of an unclaimed arbitration.
+  if (t.status === "IN_REVIEW" && t.assignedBotId === "") return false;
+  return [t.activeBotId, t.assignedBotId, t.leadBotId, t.targetBotId].includes(bot.id)
+    || (!t.activeBotId && !t.assignedBotId && !!t.teamMembers?.includes(bot.id));
+}
+
+export function resolveBotOfficeStatus(bot: Bot, tasks: Task[], projectId?: string): BotOfficeStatus {
+  const involved = bot.enabled ? tasks.filter(t => involvesBot(t, bot)) : [];
+  for (const status of Object.keys(workLabels) as (keyof typeof workLabels)[]) {
+    const candidates = involved.filter(t => t.status === status).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
+    const task = candidates.find(t => t.projectId === projectId) || candidates[0];
+    if (!task) continue;
+    const other = !!projectId && task.projectId !== projectId;
+    const isDecision = status === "IN_REVIEW";
+    const label = workLabels[status];
+    const bubble = other ? (status === "RUNNING" ? "正在其他项目忙碌" : "其他项目" + label) : label;
+    return { state: isDecision || status === "PAUSED_INFRA" ? "wait" : "work",
+      label, bubble, taskText: other ? bubble : title(task), task: other ? undefined : task, isDecision, disabled: false };
+  }
+  const label = bot.enabled ? "空闲" : "已停用";
+  return { state: "idle", label, taskText: label, bubble: "", isDecision: false, disabled: !bot.enabled };
+}
+
+export function summarizeWorkspacePulse(tasks: Task[], bots: Bot[], approvalCount: number, projectId?: string) {
+  const active = bots.filter(b => b.enabled);
+  const states = active.map(b => resolveBotOfficeStatus(b, tasks, projectId));
+  const local = projectId ? tasks.filter(t => t.projectId === projectId) : tasks;
   const parts: string[] = [];
-  if (runningBots.size > 0) {
-    parts.push(`${runningBots.size} 位同事执行中`);
-  } else if (runningCount > 0) {
-    parts.push(`${runningCount} 项任务执行中`);
-  } else {
-    parts.push("全部同事空闲");
+  for (const [status, label] of Object.entries(workLabels)) {
+    const people = states.filter(s => s.label === label).length;
+    if (people) parts.push(`${people} 位${label}`);
+    const matching = local.filter(t => t.status === status);
+    // A colleague can represent several tasks. Count only tasks with no visible owner separately.
+    let items = matching.filter(t => !active.some(b => involvesBot(t, b))).length;
+    if (status === "IN_REVIEW") items += Math.max(0, approvalCount - matching.length);
+    if (items) parts.push(`${items} 项${label}`);
   }
-  if (pausedCount > 0) parts.push(`${pausedCount} 项已暂停`);
-  if (approvalCount > 0) {
-    parts.push(`${approvalCount} 项等你决策`);
-  } else if (runningCount === 0 && pausedCount === 0) {
-    return "全部同事空闲，暂无待处理事项";
-  }
-  return parts.join(" · ");
+  if (parts.length) return parts.join(" · ");
+  return states.length ? "全部同事空闲" : "暂无在岗同事";
 }
 
 export function projectName(dir?: string): string {
@@ -332,6 +384,9 @@ export function saveRecord(key: string, map: Record<string, string>): void {
 export function humanizeIssue(raw?: string): string {
   const s = (raw || "").trim();
   if (!s) return "";
+  if (/规则兜底无可用|role=|taskType=|tags=\[/i.test(s)) {
+    return `暂无可接单且信用达标的${/role=reviewer/i.test(s) ? "代码审查" : ""}同事，请检查项目团队、权限和信用状态。`;
+  }
   if (
     /没有启用的\s*Bot|匹配能力标签|能力标签|no enabled bot/i.test(s)
   ) {
@@ -362,6 +417,38 @@ export function isArbitrationTask(t: Task): boolean {
   );
 }
 
+const stageNames: Record<string, string> = {
+  router: "任务分配", prdReviewer: "需求评审", rdPlanner: "研发规划", qaDesigner: "测试设计",
+  reviewer: "代码审查", coder: "代码实现", verifier: "独立验收", teamCollab: "协作执行",
+};
+
+export function readableStep(step: NonNullable<Task["steps"]>[number]) {
+  if (step.kind === "worker_start") return { title: "开始执行" };
+  if (step.kind === "match") return step.botId ? { title: "已认领任务" }
+    : { title: "暂无同事认领", detail: humanizeIssue(step.detail) };
+  if (step.kind === "tool") return { title: "调用工具" };
+  if (step.kind === "handoff") return { title: step.title.includes("申请") ? "已请求决定" :
+    step.title.includes("交付") ? "已提交交付结果" : "已交接任务" };
+  const title = step.title.replace(/^节点完成[:：]\s*(\w+)/, (_, name) => (stageNames[name] || "当前步骤") + "完成")
+    .replace(/人工仲裁/g, "人工决定");
+  const detail = step.detail?.startsWith("模式:") ? undefined : step.detail
+    ?.replace(/验收结论: PASS/g, "验收通过").replace(/验收结论: REJECT/g, "验收未通过");
+  return { title, detail: detail && /role=|taskType=|tags=\[/.test(detail) ? humanizeIssue(detail) : detail };
+}
+
+// Pick outcome sentences even when an ACP client concatenates progress and final text.
+export function acceptancePreview(t: Task): string {
+  if (isArbitrationTask(t)) return "";
+  const verdict = t.mode !== "code-and-verify" ? "" : t.verifyVerdict === "PASS" ? "独立验收通过" : t.verifyVerdict === "REJECT" ? "独立验收未通过" : "";
+  const lines = [t.workSummary, t.verifyFeedback, t.prdReport, t.rdPlan, t.qaTestcases]
+    .flatMap(text => (text || "").split(/\r?\n|(?<=[。！？])/))
+    .map(line => line.replace(/^[#>\s*-]+/, "").replace(/\*\*|\x60/g, "").trim())
+    .filter(line => line && !/我(?:会|先|将|要|打算)|接下来|准备|计划先|现在先|下一步|Codegraph|^VERDICT:|role=|taskType=|tags=\[|^(?:I’ll|I'll|Let me)\b/i.test(line));
+  const change = lines.find(line => /(?:修改了|修复了|新增了|更新了|改为|改成|替换为)|^变更|^结论|^(?:已|仅)(?:完成|修复|调整|修改|新增|新建|更新|创建)|\b(?:fixed|changed|updated)\b/i.test(line));
+  const check = lines.find(line => !/^(?:已)?(?:独立)?验收(?:未)?通过[。！]?$|无法通过/.test(line) && /通过|^验证|^测试|失败|未通过|\b(?:passed|pass|failed)\b/i.test(line));
+  return [...new Set([verdict, change, check].filter(Boolean))].join(" · ");
+}
+
 export function summarizeTaskOneLiner(
   t: Task,
   actorName: string,
@@ -381,7 +468,7 @@ export function summarizeTaskOneLiner(
     return `${who} 正在执行（${modes[t.mode]}），实时同步进展中`;
   }
   if (t.status === "QUEUED") {
-    return `任务已入队，等待 ${squadName || "小队"} 空闲同事认领`;
+    return t.queueReason || `任务已入队，等待${squadName || "项目"}空闲同事认领`;
   }
   if (t.status === "PAUSED_INFRA") {
     return (
@@ -399,6 +486,7 @@ export function summarizeTaskOneLiner(
 }
 
 export function isPseudoWorkSummary(t: Task): boolean {
+  if (isArbitrationTask(t)) return true;
   const summary = (t.workSummary || "").trim();
   if (!summary) return true;
   const reasons = [t.breakerReason, t.error, t.pausedReason]

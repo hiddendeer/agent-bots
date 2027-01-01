@@ -37,7 +37,7 @@ export async function routerNode(state: BlackboardStateValue): Promise<Blackboar
         decision.missingCapabilities.length > 0
           ? `建议新建：${decision.missingCapabilities.join("、")}`
           : "请补充对应专长 Bot";
-      const reason = `能力缺口（黑板管理员拒绝硬凑）：${decision.reason}（${missingText}）`;
+      const reason = decision.reason || missingText;
       console.log(`[admin-dispatcher] ${reason}`);
       ctx?.onBreaker?.(reason);
       return {

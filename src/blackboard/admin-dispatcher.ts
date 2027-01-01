@@ -1,3 +1,4 @@
+import { getExecutionContext } from "../engine/task-context.ts";
 import { loadConfig } from "../config/env.ts";
 import { callResilientLlm } from "../engine/llm-resilience.ts";
 import { buildMemoryContextBlock } from "../memory/index.ts";
@@ -7,9 +8,11 @@ import {
   canLeadByCredit,
   getCreditTier,
   getCreditTierLabel,
+  eligibleMember,
   listBots,
   scoreAndSelectBot,
 } from "./bot-store.ts";
+import { canImplement, requestsImplementation } from "./task-policy.ts";
 import type { TaskType } from "./state.ts";
 
 export interface TeamAssignmentMember {
@@ -109,14 +112,26 @@ export async function dispatchWithBlackboardAdmin(
 ): Promise<AdminDispatchDecision> {
   const cfg = loadConfig();
   const startedAt = Date.now();
+  const implementation = getExecutionContext()?.implementation || requestsImplementation(input.requirement);
   const enabledForMode = listBots({ includeDisabled: false }).filter((b) =>
-    b.supportedTaskTypes.includes(input.taskType),
+    eligibleMember(b) && b.supportedTaskTypes.includes(input.taskType) &&
+    (!implementation || canImplement(b, getExecutionContext()?.project)),
   );
   // 信用硬约束：<70 分（限单）自动暂停主动派单
   const restrictedBots = enabledForMode.filter((b) => !canAcceptDispatchByCredit(b.creditScore));
   const availableBots = enabledForMode.filter((b) => canAcceptDispatchByCredit(b.creditScore));
 
-  if (availableBots.length === 0) {
+  const target = getExecutionContext()?.targetBotId;
+  const named = availableBots.find(b => b.id === target && (b.creditScore >= 90 || b.id === getExecutionContext()?.reworkLead));
+  if (named) {
+    return {
+      ts: nowIso(), source: "fallback-rule", model: cfg.dispatcherModel,
+      thinkingLevel: cfg.dispatcherThinkingLevel, status: "matched",
+      team: [{ botId: named.id, botName: named.name, roleInTeam: "指定主责", isLead: true }],
+      leadBotId: named.id, reason: "项目指定同事", missingCapabilities: [], durationMs: 0,
+    };
+  }
+  if (target || availableBots.length === 0) {
     const extra =
       restrictedBots.length > 0
         ? `（另有 ${restrictedBots.map((b) => `${b.name}[${b.creditScore}分-限单]`).join("、")} 因信用低于 70 暂停主动派单）`
@@ -160,6 +175,7 @@ export async function dispatchWithBlackboardAdmin(
   ].join("\n");
 
   const memCtx = await buildMemoryContextBlock({
+    projectId: getExecutionContext()?.project?.id,
     query: input.requirement.slice(0, 400),
     maxChars: 420,
     touchRecall: true,
@@ -232,6 +248,9 @@ export async function dispatchWithBlackboardAdmin(
       if (!botId || seen.has(botId)) continue;
       const bot = botMap.get(botId);
       if (!bot) continue;
+      const duty = typeof rec.roleInTeam === "string" ? rec.roleInTeam : "";
+      if ((/\bbuild\b/i.test(duty) || requestsImplementation(duty)) &&
+          !canImplement(bot, getExecutionContext()?.project)) continue;
       seen.add(botId);
       validTeam.push({
         bot,
@@ -310,6 +329,7 @@ export async function dispatchWithBlackboardAdmin(
     // 管理员 LLM 调用失败时，按约定自动回退旧规则兜底
     const errMsg = err instanceof Error ? err.message : String(err);
     const fallback = scoreAndSelectBot({
+      implementation,
       taskType: input.taskType,
       requiredTags: input.requiredTags,
       requireLeadEligible: true,
@@ -323,7 +343,7 @@ export async function dispatchWithBlackboardAdmin(
         status: "insufficient",
         team: [],
         leadBotId: null,
-        reason: `管理员派单异常已降级规则，但无匹配 Bot：${fallback.reason}`,
+        reason: fallback.reason,
         missingCapabilities: ["对应领域的专职 Bot"],
         durationMs: Date.now() - startedAt,
         fallbackNote: errMsg,

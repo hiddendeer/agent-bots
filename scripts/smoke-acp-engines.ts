@@ -22,6 +22,13 @@ try {
     LOCALAPPDATA: root, XDG_CACHE_HOME: root, LLM_API_KEY: "test",
   });
   const { detectEngines, resolveAcpLaunch } = await import("../src/engine/acp-engines.ts");
+  const { loadConfig } = await import("../src/config/env.ts");
+  const { callResilientLlm } = await import("../src/engine/llm-resilience.ts");
+  delete process.env.LLM_API_KEY;
+  assert.equal(loadConfig().llmApiKey, "");
+  await assert.rejects(callResilientLlm({ instructions: "", input: "" }), /LLM_API_KEY/);
+  process.env.LLM_API_KEY = "qa-placeholder-no-pi";
+  assert.equal((await detectEngines()).find(e => e.id === "pi-sdk")?.available, false);
   install("npx");
   install("claude");
   const claude = backend("claude-acp");
@@ -53,8 +60,9 @@ try {
   const all = await detectEngines();
   assert.equal(all.length, 7);
   for (const entry of all) {
-    assert.ok(entry.available);
     if (entry.id === "pi-sdk") continue;
+    assert.ok(entry.available);
+    assert.equal(resolveAcpLaunch({ type: "acp-stdio", preset: entry.id }).command, resolveAcpLaunch(backend(entry.id)).command);
     assert.equal(entry.source, "local");
     assert.ok("version" in entry && entry.version === "1.2.3", entry.id);
   }

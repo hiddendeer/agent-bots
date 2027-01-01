@@ -278,12 +278,15 @@ func (p *LazyNodeProxy) doStart(ctx context.Context) error {
 			}
 		}
 	}
+	// Descendants can inherit the output pipes and delay Wait after Node exits.
+	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Env = env
 	if p.logs != nil {
 		cmd.Stdout = p.logs
 		cmd.Stderr = p.logs
 	}
 	proc.HideConsole(cmd)
+	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("spawn lazy node upstream: %w", err)
 	}
@@ -306,11 +309,11 @@ func (p *LazyNodeProxy) doStart(ctx context.Context) error {
 	healthy := false
 	for !healthy {
 		select {
-		case werr := <-doneCh:
+		case <-doneCh:
 			if job != nil {
 				job.Close()
 			}
-			return fmt.Errorf("lazy node exited during startup: %v", werr)
+			return fmt.Errorf("Node 服务启动时异常退出（退出码 %d，耗时 %d ms），请检查 Node 版本和项目依赖", cmd.ProcessState.ExitCode(), time.Since(started).Milliseconds())
 		case <-ctx.Done():
 			if job != nil {
 				job.Terminate()
@@ -402,7 +405,7 @@ func (p *LazyNodeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if err := p.EnsureRunning(r.Context()); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "failed to start node compatibility backend: " + err.Error(),
+			"error": err.Error(),
 			"code":  "NODE_BACKEND_START_FAILED",
 			"cli":   "node src/mcp/server.ts",
 		})

@@ -19,7 +19,7 @@ const readView = (): View => {
   if (hash === "lobby" || hash === "desk") return "desk";
   return subviews.includes(hash as Exclude<View, "desk">)
     ? (hash as Exclude<View, "desk">)
-    : "team";
+    : "desk";
 };
 
 function App() {
@@ -55,6 +55,7 @@ function App() {
     create(undefined);
   };
   useEffect(() => {
+    if (!location.hash) history.replaceState(null, "", "#desk");
     function onHash() {
       setView(readView());
       open("");

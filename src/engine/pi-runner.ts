@@ -1,3 +1,4 @@
+import { requireModelKey } from "./llm-resilience.ts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -81,6 +82,7 @@ export async function runPiTask(req: PiRunRequest): Promise<PiRunResult> {
   const modelId = req.modelId ?? cfg.llmModel;
   const baseUrl = req.baseUrl ?? cfg.llmBaseUrl;
   const apiKey = req.apiKey ?? cfg.llmApiKey;
+  requireModelKey(apiKey);
   const thinkingLevel = req.thinkingLevel ?? cfg.llmThinkingLevel;
   const timeoutMs = req.timeoutMs ?? cfg.piTaskTimeoutMs;
 
@@ -172,6 +174,10 @@ export async function runPiTask(req: PiRunRequest): Promise<PiRunResult> {
       throw new Error(`Bot "${req.botId}" timed out after ${timeoutMs}ms.`);
     }
 
+    const last = session.messages.findLast(m => m.role === "assistant");
+    if (last?.role === "assistant" && (last.stopReason === "error" || last.stopReason === "aborted")) {
+      throw new Error(last.errorMessage || "Pi SDK 请求中断，未生成交付结果");
+    }
     const text = session.getLastAssistantText() ?? "";
     return {
       text,

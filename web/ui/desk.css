@@ -366,6 +366,12 @@
   min-height:64px;max-height:160px;
 }
 .d-feedback-input:focus {outline:none;border-color:#b8c5d2;box-shadow:0 0 0 3px var(--accent-ring)}
+.decision-controls {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.decision-controls textarea {width:100%;min-height:68px;border:1px solid var(--line);border-radius:10px;padding:10px}
+.decision-controls > button {font-size:13px;border-radius:18px;padding:8px 14px}
+.decision-controls > button.d-primary {background:#1a73e8;color:white}
+.decision-controls select {max-width:240px;padding:6px;border-radius:8px;border:1px solid var(--line)}
+.warning button {text-decoration:underline;margin-left:6px}
 .d-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
 .d-actions button {
   height:38px;padding:0 18px;border:0;font-size:14px;
@@ -483,6 +489,8 @@
 
 /* 空态与小队近况（原型 v5：740px 列宽 + 无框分割线快捷项） */
 .d-empty {width:100%;margin:0 auto;display:flex;flex-direction:column}
+.d-empty.p-first {width:min(480px,90%);margin:auto;padding:32px;align-items:flex-start;border:1px solid var(--line);border-radius:18px}
+.p-first .d-primary {margin-top:22px;padding:10px 18px;border-radius:20px}
 .d-empty h1 {font-size:23px;font-weight:600;line-height:1.35;letter-spacing:-0.45px;margin:0}
 .d-empty-status {margin:8px 0 0;font-size:15px;color:#6b6b6b;line-height:1.6}
 .d-empty .d-empty-recent {
@@ -503,11 +511,6 @@
 
 /* 左栏分组与活跃任务 */
 .d-group summary {min-height:36px;padding:0 12px;gap:10px;border-radius:10px;font-size:15px;list-style:none}
-.d-group summary .d-group-add {
-  width:auto;margin-left:auto;padding:3px;border-radius:6px;color:var(--muted);flex:none;
-}
-.d-group summary .d-group-add:hover:not(:disabled) {color:var(--ink);background:var(--paper)}
-.d-group summary .d-group-add svg {width:14px;height:14px}
 .d-group summary .d-group-arrow {margin-left:auto;color:#b0b0b0;transition:transform .15s}
 .d-group[open] summary .d-group-arrow {transform:rotate(90deg)}
 .d-group .d-squad-item,.d-group a {min-height:36px;padding:0 12px 0 24px;font-size:14.5px}
@@ -826,3 +829,58 @@
   .d-inner,.d-approvals-inner {width:94%}
 }
 }
+
+/* Project navigation and detail panel */
+.d-rsec-head > .d-rsec-link {margin-left:auto;display:inline-flex;align-items:center;gap:4px}
+.d-right .p-overview,.p-edit small {overflow-wrap:anywhere}
+.p-overview strong {font-size:16px}
+.p-overview p,.p-overview .p-path {margin:3px 0;color:#666;line-height:1.55}
+.p-overview .p-path {display:block;text-align:left;font:12px/1.6 monospace;overflow-wrap:anywhere}
+.p-path svg {display:inline;vertical-align:middle}
+.d-right .p-person {display:flex;width:100%;gap:10px;align-items:center;text-align:left;padding:7px 4px;border-radius:10px}
+.d-right button.p-person:hover {background:var(--hover)}
+.p-person .d-face-img {width:36px;height:36px;flex:none;border-radius:50%;object-fit:cover}
+.p-person span {min-width:0;overflow-wrap:anywhere}
+.p-person small,.p-growth {display:block;color:#757575;font-size:12px}
+.p-growth {color:#8b6022;font-variant-numeric:tabular-nums}
+.p-growth em {color:#b84723}
+.p-counts {display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
+.p-counts b {float:right;font-weight:500}
+.p-edit {display:grid;gap:12px;min-width:0}
+.p-edit label {display:flex;align-items:center;gap:8px}
+.p-edit input:not([type=checkbox]),.p-edit select,.form-field select {border:1px solid #dedede;border-radius:9px;padding:8px 10px;min-width:0;background:white}
+.p-edit input:not([type=checkbox]) {flex:1}
+.p-row {display:grid;grid-template-columns:2fr 1fr 1.5fr;align-items:center;gap:8px}
+.p-row input[type=checkbox] {width:16px;height:16px;flex:none}
+.p-legacy {display:grid;gap:6px;min-width:0}
+.p-legacy > button {text-align:left;overflow-wrap:anywhere;padding:8px 10px;border-radius:7px;background:#faf9f7}
+.p-legacy > button:hover {background:#f2f1ed}
+.p-folder [role=alert] {color:#b91c1c;font-size:13px}
+.p-folder label button {flex:none;color:#57534e;background:#f5f5f4;padding:6px 9px;border-radius:7px}
+.p-group-head,.p-project-row {display:flex;align-items:center;border-radius:10px;padding-right:4px}
+.p-group-head > button:first-child,.p-project-row .d-squad-item {flex:1;min-width:0;padding-right:5px}
+.p-group-head > button:first-child {gap:7px;padding-left:6px;min-height:36px}
+.p-group-head .p-arrow {width:14px;height:14px;color:#9d9891;transition:transform .15s}
+.p-group-head button[aria-expanded=true] .p-arrow {transform:rotate(90deg)}
+.d-group .p-more {width:26px;min-height:26px;justify-content:center;padding:0;border-radius:7px;color:#78716c}
+.d-group .p-more[aria-expanded=true],.d-group .p-more:hover:not(:disabled) {background:#eae8e5;color:#292524}
+.d-group .p-more svg {width:18px;height:18px}
+.d-group .p-empty {padding:4px 12px 6px 28px;color:#a8a29e;font-size:13px}
+.p-project-row:hover {background:#f3f2f0}
+.p-project-row .p-more {opacity:0}
+.p-project-row:hover .p-more,.p-project-row:focus-within .p-more,.p-project-row .p-more[aria-expanded=true] {opacity:1}
+@media (hover:none) {.p-project-row .p-more {opacity:1}}
+.p-menu {position:fixed;z-index:150;width:min(224px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;
+  color:#292524;background:#fffefc;border:1px solid #e7e5e4;border-radius:10px;padding:5px;
+  box-shadow:0 10px 28px #1c19171f,0 2px 6px #1c19170d}
+.p-menu button {display:flex;align-items:flex-start;gap:9px;text-align:left;width:100%;padding:8px 9px;border-radius:7px;font-weight:500;font-size:13px;line-height:1.35}
+.p-menu button:hover:not(:disabled),.p-menu button:focus-visible {background:#f5f5f4}
+.p-menu svg {width:16px;height:16px;flex:none;margin-top:1px;color:#57534e}
+.p-menu small {display:block;margin-top:2px;font-size:11.5px;color:#78716c;font-weight:400}
+.p-menu hr {border:0;border-top:1px solid #efeeec;margin:4px 6px}
+.p-menu .p-danger,.p-menu .p-danger svg {color:#b91c1c}
+.p-menu .p-danger:hover:not(:disabled) {background:#fef2f2}
+.d-top .team-view-toggle {margin-left:12px}
+.d-subview-inner .toolbar {flex-wrap:wrap;gap:8px}
+.d-subview-inner .d-approvals-inner {padding:12px 0}
+@media (max-width:620px) {.p-row {grid-template-columns:1fr 1fr}.p-row label {grid-column:1/-1}}

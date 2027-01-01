@@ -1,6 +1,9 @@
+import { QuestionLimitError, authorizesDefaults, canImplement, requestsImplementation, defaultsInstruction } from "../blackboard/task-policy.ts";
 import { writeBlackboardArtifact } from "../blackboard/artifacts.ts";
 import {
   type BotProfile,
+  eligibleMember,
+  EnginePermissionError,
   getBotById,
   listBots,
 } from "../blackboard/bot-store.ts";
@@ -28,7 +31,9 @@ function stripHandoffBlock(raw: string): string {
 }
 
 function parseHandoff(raw: string): HandoffCommand {
-  const match = raw.match(/```handoff\s*([\s\S]*?)```/i);
+  const match = raw.match(/```handoff\s*([\s\S]*?)```/i)
+    ?? raw.match(/```json\s*(\{[^\x60]*"(?:status|action)"\s*:\s*"(?:ask|escalate)"[^\x60]*\})\s*```\s*$/i)
+    ?? raw.match(/^\s*(\{[\s\S]*"(?:status|action)"\s*:\s*"(?:ask|escalate)"[\s\S]*\})\s*$/i);
   if (!match) {
     return {
       action: "complete",
@@ -38,7 +43,7 @@ function parseHandoff(raw: string): HandoffCommand {
   }
   try {
     const parsed = JSON.parse(match[1].trim()) as Record<string, unknown>;
-    const action =
+    const action = parsed.status === "ask" || parsed.action === "ask" ? "escalate" :
       parsed.action === "invite" || parsed.action === "complete" || parsed.action === "escalate"
         ? parsed.action
         : "complete";
@@ -49,7 +54,7 @@ function parseHandoff(raw: string): HandoffCommand {
     const message =
       typeof parsed.message === "string" && parsed.message.trim()
         ? parsed.message.trim()
-        : "请基于已有黑板记录继续推进。";
+        : typeof parsed.question === "string" ? parsed.question : "请基于已有黑板记录继续推进。";
     const reason =
       typeof parsed.reason === "string" && parsed.reason.trim()
         ? parsed.reason.trim()
@@ -79,7 +84,7 @@ function buildTeamRosterText(
 }
 
 function buildExternalRosterText(excludeIds: ReadonlySet<string>): string {
-  const others = listBots({ includeDisabled: false }).filter((b) => !excludeIds.has(b.id));
+  const others = listBots({ includeDisabled: false }).filter((b) => eligibleMember(b) && !excludeIds.has(b.id));
   if (others.length === 0) return "（无其他可临时拉入的外援 Bot）";
   return others
     .map((b) => `- \`${b.id}\` | ${b.name} | 简介: ${b.description}`)
@@ -136,6 +141,11 @@ export async function teamCollabNode(
 
   for (let round = 1; round <= maxRounds; round += 1) {
     const bot = currentBot;
+    const build = ctx?.implementation || requestsImplementation(state.requirement) ||
+      (round > 1 && requestsImplementation(lastHandoffInstruction));
+    if (build && (ctx?.allowWrite === false || !canImplement(bot, ctx?.project))) {
+      throw new EnginePermissionError("当前同事无法写入项目，请在项目团队中选择具备写入工具的可写同事。");
+    }
     const isLead = bot.id === leadBotId;
     const roleTag = isLead ? "👑 领队" : "队员";
 
@@ -168,7 +178,12 @@ export async function teamCollabNode(
           `完成后**默认用 \`action: "invite"\` 交回 \`targetBotId: "${leadBotId}"\` 汇报给领队汇总**；如遇到跨领域疑问或需要其他队友补充，也可在预算内定向 \`@\` 对应队友求助。`,
         ];
 
+    const stepKey = build ? "build" : bot.id;
+    const defaults = ctx?.useDefaults || authorizesDefaults(state.requirement) || (ctx?.questions?.[stepKey] ?? 0) >= 2;
     const protocolPrompt = [
+      "所有接力节点以当前任务需求为准。用户改口时废弃旧目标。自行决定时采用主流默认值直接交付，文末列出假设，不再追问。",
+      defaults ? defaultsInstruction : "只有无法合理假设的关键信息才可请示，同一步最多两次。",
+      build ? "本轮是可写实现任务。请在项目目录实际写入文件并验证，不能仅给出建议或代码片段。" : "",
       "## 小队编制与领队统筹协议（强制遵守）",
       `当前轮次：**${round} / ${maxRounds}** ｜ 小队人数：**${members.length} / ${maxMembers}**`,
       "",
@@ -205,10 +220,10 @@ export async function teamCollabNode(
       `## 你本轮要完成的指令\n${lastHandoffInstruction}`,
     ].join("\n");
 
-    const result = await executeBotTask({
+    const execute = (prompt: string) => executeBotTask({
       botId: bot.id,
       cwd: state.workspaceDir,
-      prompt: userPrompt,
+      prompt,
       roleSystemPrompt: `${bot.systemPrompt}\n\n${protocolPrompt}`,
       tools: [...bot.tools],
       skillPaths: [...bot.skills],
@@ -220,7 +235,15 @@ export async function teamCollabNode(
       },
     });
 
-    const handoff = parseHandoff(result.text);
+    let result = await execute(defaults ? userPrompt + "\n" + defaultsInstruction : userPrompt);
+    let handoff = parseHandoff(result.text);
+    if (defaults && handoff.action === "escalate") {
+      result = await execute(userPrompt + "\n" + defaultsInstruction + "上一次请示已被拦截，请直接执行并提交结果。");
+      handoff = parseHandoff(result.text);
+      if (handoff.action === "escalate") {
+        throw new QuestionLimitError("已达追问上限，执行同事未交付结果。请更换同事后重试。");
+      }
+    }
     const cleanContent = stripHandoffBlock(result.text) || result.text;
 
     if (bot.role === "prd-reviewer") prdReport = cleanContent;
@@ -256,10 +279,10 @@ export async function teamCollabNode(
     }
 
     if (handoff.action === "escalate") {
-      breakerReason = `${roleTag} ${bot.id} 主动申请人工决定：${handoff.message}`;
+      breakerReason = handoff.message;
       messages.push(teamMsg);
       ctx?.onTeamMessage?.(teamMsg, [...members]);
-      ctx?.onBreaker?.(breakerReason);
+      ctx?.onQuestion?.(stepKey, breakerReason);
       auditLines.push(`[${nowIso()}] escalate: ${breakerReason}`);
       break;
     }
@@ -278,11 +301,11 @@ export async function teamCollabNode(
     let nextBot: BotProfile | null = null;
     if (handoff.targetBotId && handoff.targetBotId !== bot.id) {
       const candidate = getBotById(handoff.targetBotId);
-      if (candidate && candidate.enabled) nextBot = candidate;
+      if (candidate && candidate.enabled && eligibleMember(candidate) && candidate.creditScore >= 70) nextBot = candidate;
     }
     if (!nextBot && !isLead) {
       const leadFallback = getBotById(leadBotId);
-      if (leadFallback && leadFallback.enabled) nextBot = leadFallback;
+      if (leadFallback && eligibleMember(leadFallback) && leadFallback.creditScore >= 70) nextBot = leadFallback;
     }
     if (!nextBot) {
       const unvisited = members.find(
@@ -290,12 +313,12 @@ export async function teamCollabNode(
       );
       if (unvisited) {
         const candidate = getBotById(unvisited);
-        if (candidate && candidate.enabled) nextBot = candidate;
+        if (candidate && eligibleMember(candidate) && candidate.creditScore >= 70) nextBot = candidate;
       }
     }
 
     if (!nextBot) {
-      breakerReason = `交接目标不可用：${bot.id} 未能定位到有效队友（target=${handoff.targetBotId ?? "未指定"}）`;
+      breakerReason = "暂无符合本次交接要求的同事，请调整项目团队或改派。";
       const breakerMsg: TeamMessage = { ...teamMsg, action: "breaker", message: breakerReason };
       messages.push(breakerMsg);
       ctx?.onTeamMessage?.(breakerMsg, [...members]);

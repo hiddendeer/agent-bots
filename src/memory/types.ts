@@ -20,6 +20,7 @@ export type MemorySource =
 export type MemoryReconcileAction = "ADD" | "UPDATE" | "EXTEND" | "DELETE" | "NONE";
 
 export interface MemoryRecord {
+  readonly projectId?: string;
   readonly id: string;
   readonly scope: MemoryScope;
   readonly namespace: string;
@@ -69,6 +70,7 @@ export interface NamespaceProfile {
 }
 
 export interface MemorySearchOptions {
+  readonly projectId?: string;
   readonly namespaces?: readonly string[];
   readonly scopes?: readonly MemoryScope[];
   readonly botId?: string;
@@ -93,6 +95,7 @@ export interface MemoryListFilter {
 }
 
 export interface AddMemoryInput {
+  readonly projectId?: string;
   readonly scope: MemoryScope;
   readonly namespace?: string;
   readonly projectLabel?: string;

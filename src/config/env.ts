@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -86,11 +87,20 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number, name: st
   return num;
 }
 
+// On Windows the system bash.exe may only be a WSL launcher with no distro.
+function gitBash(): string | undefined {
+  if (process.platform !== "win32") return;
+  for (const entry of (process.env.PATH ?? "").split(";")) {
+    if (!entry || !existsSync(join(entry, "git.exe"))) continue;
+    const bash = resolve(entry, "../bin/bash.exe");
+    if (existsSync(bash)) return bash;
+  }
+}
+
+const defaultGitBash = gitBash();
+
 export function loadConfig(): AppConfig {
   const llmApiKey = process.env.LLM_API_KEY?.trim() ?? "";
-  if (!llmApiKey) {
-    throw new Error("Missing LLM_API_KEY in environment or .env file.");
-  }
 
   return {
     projectRoot,
@@ -116,7 +126,7 @@ export function loadConfig(): AppConfig {
     dispatcherThinkingLevel: parseThinkingLevel(
       process.env.DISPATCHER_THINKING_LEVEL || "low",
     ),
-    piShellPath: process.env.PI_SHELL_PATH?.trim() || undefined,
+    piShellPath: process.env.PI_SHELL_PATH?.trim() || defaultGitBash,
     piTaskTimeoutMs: parsePositiveInt(process.env.PI_TASK_TIMEOUT_MS, 180_000, "PI_TASK_TIMEOUT_MS"),
     maxVerifyRetries: parseNonNegativeInt(process.env.MAX_VERIFY_RETRIES, 2, "MAX_VERIFY_RETRIES"),
     workerExecutor: parseWorkerExecutor(process.env.WORKER_EXECUTOR),

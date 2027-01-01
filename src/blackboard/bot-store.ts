@@ -1,6 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadConfig } from "../config/env.ts";
+import { getExecutionContext } from "../engine/task-context.ts";
+import type { ProjectRecord } from "./project-store.ts";
+import { canImplement, leadRole } from "./task-policy.ts";
 import type { TaskType } from "./state.ts";
 
 export type BotRole =
@@ -855,7 +858,28 @@ export function recoverBotCredit(botId: string, note?: string): BotProfile | und
   return cloneBot(bot);
 }
 
+export function eligibleMember(bot: BotProfile, project = getExecutionContext()?.project): boolean {
+  if (!bot.enabled) return false;
+  if (bot.role === "coder" || getExecutionContext()?.implementation) return canImplement(bot, project);
+  return !project || project.members.some(m => m.botId === bot.id);
+}
+
+export class EnginePermissionError extends Error {}
+
+// Dispatch and execution must use the same effective permissions and project override.
+export function resolveBotAccess(bot: BotProfile | undefined, project: ProjectRecord | undefined, allowWrite: boolean) {
+  const member = project?.members.find(m => m.botId === bot?.id);
+  const backend = member?.acpOverride ?? bot?.backend;
+  const readOnly = !allowWrite || member?.permission === "read-only";
+  if (readOnly && backend?.type === "acp-stdio") {
+    throw new EnginePermissionError(`${bot?.name} 在此任务中只读，通用 ACP 无法强制只读。请在「项目团队 → 编辑」为该同事选择 Pi SDK。`);
+  }
+  return { backend, readOnly };
+}
+
 export interface ScoreMatchInput {
+  readonly project?: ProjectRecord;
+  readonly implementation?: boolean;
   readonly role?: BotRole;
   readonly taskType?: TaskType;
   readonly requiredTags?: readonly string[];
@@ -877,11 +901,16 @@ export function scoreAndSelectBot(input: ScoreMatchInput): BotMatchResult {
   const allEnabled = ensureLoaded().filter((b) => b.enabled);
 
   const pool = allEnabled.filter((bot) => {
+    if (!eligibleMember(bot, input.project)) return false;
+    if (input.implementation && !canImplement(bot, input.project ?? getExecutionContext()?.project)) return false;
+    const target = getExecutionContext()?.targetBotId;
+    if (target && (!input.role || input.role === leadRole(input.taskType || "")) && bot.id !== target) return false;
     if (input.excludeBotIds?.has(bot.id)) return false;
     if (input.role && bot.role !== input.role) return false;
     if (input.taskType && !bot.supportedTaskTypes.includes(input.taskType)) return false;
     if (!canAcceptDispatchByCredit(bot.creditScore)) return false;
-    if (input.requireLeadEligible && !canLeadByCredit(bot.creditScore)) return false;
+    // Completing a disputed contract is not a new lead appointment. The <70 floor still applies.
+    if (input.requireLeadEligible && !canLeadByCredit(bot.creditScore) && getExecutionContext()?.reworkLead !== bot.id) return false;
     const busy = input.activeCounts?.get(bot.id) ?? 0;
     if (busy >= bot.maxConcurrency) return false;
     return true;
@@ -892,7 +921,7 @@ export function scoreAndSelectBot(input: ScoreMatchInput): BotMatchResult {
       chosen: null,
       candidates: [],
       unmatchedTags: required,
-      reason: `规则兜底无可用且信用达标的 Bot（role=${input.role ?? "any"}, taskType=${input.taskType ?? "any"}, tags=[${required.join(",")}]）`,
+      reason: `暂无可接单且信用达标的${input.role === "reviewer" ? "代码审查" : ""}同事，请检查项目团队、权限和信用状态。`,
     };
   }
 
@@ -932,7 +961,7 @@ export function scoreAndSelectBot(input: ScoreMatchInput): BotMatchResult {
       chosen: null,
       candidates: [],
       unmatchedTags: required,
-      reason: `没有启用的 Bot 匹配能力标签 [${required.join(", ")}]`,
+      reason: "暂无符合所需能力的同事，请调整任务要求或项目团队。",
     };
   }
 

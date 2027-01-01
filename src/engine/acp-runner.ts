@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { resolveAcpLaunch } from "./acp-engines.ts";
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import type { BotBackendConfig } from "../blackboard/bot-store.ts";
 import { loadConfig } from "../config/env.ts";
@@ -78,14 +79,17 @@ function resolveSpawnSpec(command: string, args: string[]): { cmd: string; args:
   return { cmd: trimmed, args };
 }
 
-function killProcessTree(child: ChildProcessWithoutNullStreams): void {
+export function killProcessTree(child: ChildProcessWithoutNullStreams): void {
   if (!child.pid || child.killed) return;
   if (process.platform === "win32") {
     try {
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
         stdio: "ignore",
         windowsHide: true,
       });
+      const fallback = () => { if (child.exitCode === null && !child.killed) child.kill(); };
+      killer.once("error", fallback);
+      killer.once("close", code => { if (code !== 0) fallback(); });
       return;
     } catch {
       // fall through
@@ -136,6 +140,7 @@ class AcpStdioClient {
   private buffer = "";
   private stderrOutput = "";
   private closed = false;
+  readonly exited: Promise<void>;
   private readonly pending = new Map<
     number,
     {
@@ -190,6 +195,7 @@ class AcpStdioClient {
       this.rejectAll(new Error(`启动 ACP 进程失败（${command}）：${err.message}`));
     });
 
+    this.exited = new Promise(resolve => this.child.once("close", () => resolve()));
     this.child.on("close", (code, signal) => {
       this.closed = true;
       const tail = this.stderrOutput.trim() ? ` | stderr: ${this.stderrOutput.trim().slice(-400)}` : "";
@@ -380,6 +386,9 @@ export async function runAcpTask(
   const cfg = loadConfig();
   const startedAt = Date.now();
   const launch = resolveAcpLaunch(req.backend);
+  if (req.backend.preset === "mock" && launch.args[0] === "scripts/mock-acp-agent.ts") {
+    launch.args = [join(cfg.projectRoot, launch.args[0]), ...launch.args.slice(1)];
+  }
   const { command } = launch;
   if (!command) {
     throw new Error(`Bot "${req.botId}" 使用 acp-stdio 引擎，但未配置启动命令。`);
@@ -468,6 +477,7 @@ export async function runAcpTask(
     client.close();
   };
   req.signal?.addEventListener("abort", onAbort, { once: true });
+  if (req.signal?.aborted) onAbort();
 
   try {
     await client.request(
@@ -518,6 +528,7 @@ export async function runAcpTask(
   } finally {
     req.signal?.removeEventListener("abort", onAbort);
     client.close();
+    await client.exited;
     if (pid) req.onWorkerExit?.(req.botId, pid);
   }
 }

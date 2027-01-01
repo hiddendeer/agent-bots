@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { ProjectRecord } from "../blackboard/project-store.ts";
 import type { AdminDispatchDecision } from "../blackboard/admin-dispatcher.ts";
 import type { BotMatchCandidate } from "../blackboard/bot-store.ts";
 import type { TeamMessage } from "../blackboard/state.ts";
@@ -15,6 +16,14 @@ export interface MatchTraceEntry {
 
 export interface ExecutionContext {
   readonly taskId: string;
+  readonly project?: ProjectRecord;
+  readonly targetBotId?: string;
+  readonly allowWrite?: boolean;
+  readonly implementation?: boolean;
+  readonly useDefaults?: boolean;
+  readonly questions?: Readonly<Record<string, number>>;
+  readonly onQuestion?: (stepKey: string, question: string) => void;
+  readonly reworkLead?: string;
   readonly botId?: string;
   readonly signal?: AbortSignal;
   readonly onEvent?: (botId: string, event: PiProgressEvent) => void;

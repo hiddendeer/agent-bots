@@ -3,6 +3,7 @@ package controlplane
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,6 +75,57 @@ func (r *RuntimeReader) readJSONFile(rel string, dst any) bool {
 	return json.Unmarshal(raw, dst) == nil
 }
 
+func (r *RuntimeReader) projectDirectory(id string) (string, error) {
+	var records []struct{ ID, RootPath string }
+	if r.readJSONFile("projects.json", &records) {
+		for _, p := range records {
+			if p.ID != id || !filepath.IsAbs(p.RootPath) || len(filepath.VolumeName(p.RootPath)) > 2 {
+				continue
+			}
+			dir, err := filepath.EvalSymlinks(p.RootPath)
+			if err != nil || !strings.EqualFold(dir, filepath.Clean(p.RootPath)) {
+				break
+			}
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				return dir, nil
+			}
+			break
+		}
+	}
+	return "", errors.New("项目未关联或目录已变化，请重新选择项目")
+}
+
+func (r *RuntimeReader) Projects() []map[string]any {
+	var records []map[string]any
+	if !r.readJSONFile("projects.json", &records) || records == nil {
+		return []map[string]any{}
+	}
+	for _, project := range records {
+		if root, ok := project["rootPath"].(string); ok {
+			entries, _ := os.ReadDir(root)
+			project["isEmpty"] = len(entries) == 0 || (len(entries) == 1 && entries[0].Name() == ".git")
+		}
+	}
+	return records
+}
+
+func attachProject(task map[string]any, records []map[string]any) {
+	if id, _ := task["projectId"].(string); id != "" {
+		return
+	}
+	dir, _ := task["workspaceDir"].(string)
+	if dir == "" {
+		return
+	}
+	for _, p := range records {
+		root, _ := p["rootPath"].(string)
+		if root != "" && strings.EqualFold(filepath.Clean(dir), filepath.Clean(root)) {
+			task["projectId"] = p["id"]
+			return
+		}
+	}
+}
+
 // Tasks reads up to limit tasks from `.runtime/mcp-tasks/*.json` sorted by createdAt desc.
 func (r *RuntimeReader) Tasks(limit int) []map[string]any {
 	if limit <= 0 {
@@ -87,6 +139,7 @@ func (r *RuntimeReader) Tasks(limit int) []map[string]any {
 	if err != nil {
 		return []map[string]any{}
 	}
+	projects := r.Projects()
 	items := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
@@ -98,6 +151,7 @@ func (r *RuntimeReader) Tasks(limit int) []map[string]any {
 		}
 		var rec map[string]any
 		if json.Unmarshal(raw, &rec) == nil && rec["taskId"] != nil {
+			attachProject(rec, projects)
 			items = append(items, rec)
 		}
 	}
@@ -125,6 +179,7 @@ func (r *RuntimeReader) Task(id string) (map[string]any, bool) {
 	if json.Unmarshal(raw, &rec) != nil {
 		return nil, false
 	}
+	attachProject(rec, r.Projects())
 	return rec, true
 }
 
@@ -380,6 +435,7 @@ func (r *RuntimeReader) Overview(backendMode, authMode string) map[string]any {
 // SnapshotPayload builds the SSE `snapshot` event payload matching `useStore()`.
 func (r *RuntimeReader) SnapshotPayload(backendMode, authMode string) map[string]any {
 	return map[string]any{
+		"projects":    r.Projects(),
 		"overview":    r.Overview(backendMode, authMode),
 		"tasks":       r.Tasks(100),
 		"lobby":       r.LobbySnapshot(),

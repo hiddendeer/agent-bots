@@ -37,7 +37,9 @@ import {
   field,
   Markdown,
 } from "./kit";
-import { botShortName, humanizeIssue, isPseudoWorkSummary } from "./squads";
+import { ProjectEditor } from "./Projects";
+import { canImplement, requestsImplementation, leadRole } from "../../src/blackboard/task-policy";
+import { botShortName, humanizeIssue, isPseudoWorkSummary, readableStep, isArbitrationTask, hasWriter, projectLabel, defaultProject } from "./squads";
 import { resolveBotAvatarUrl } from "./avatars";
 
 const kinds = {
@@ -91,16 +93,22 @@ function Members({ task: t, data }: { task: Task; data: Data }) {
   );
 }
 export function Board({
+  group, select, decisions, count, projectFilter, setProjectFilter,
   data,
   query,
   open,
 }: {
   data: Data;
+  group: string;
+  select: (name: string) => void;
+  decisions: React.ReactNode;
+  count: number;
+  projectFilter: string;
+  setProjectFilter: (id: string) => void;
   query: string;
   open: (id: string) => void;
 }) {
-  const [group, select] = useState("全部"),
-    [mode, filter] = useState(""),
+  const [mode, filter] = useState(""),
     [asc, sort] = useState(false),
     [page, jump] = useState(0),
     [showEmptyCols, setShowEmptyCols] = useState(false);
@@ -111,7 +119,7 @@ export function Board({
     !groups[g] || groups[g].includes(t.status);
   const baseTasks = data.tasks.filter(
     (t) =>
-      (!mode || mode === t.mode) &&
+      (!projectFilter || t.projectId === projectFilter) && (!mode || mode === t.mode) &&
       [title(t), t.taskId, t.requirement, modes[t.mode]]
         .join(" ")
         .toLowerCase()
@@ -142,7 +150,7 @@ export function Board({
             {title(t)}
           </strong>
         </span>
-        <span className="mode">{modes[t.mode]}</span>
+        <span className="mode">{t.queueReason || modes[t.mode]}</span>
         <Members task={t} data={data} />
         <Status task={t} />
         <time dateTime={t.updatedAt} title={fullTime(t.updatedAt)}>
@@ -155,10 +163,10 @@ export function Board({
   function kanbanCard(t: Task) {
     const ids = taskMemberIds(t);
     const names = ids.map((id) => data.bots.find((b) => b.id === id)?.name || id);
-    const metaText = names.length
+    const metaText = t.queueReason || (names.length
       ? names.slice(0, 2).join("、") +
         (names.length > 2 ? ` +${names.length - 2}` : "")
-      : `${modes[t.mode]} · ${t.status === "QUEUED" ? "待分配" : "未认领"}`;
+      : `${modes[t.mode]} · ${t.status === "QUEUED" ? "待分配" : "未认领"}`);
     return (
       <button
         key={t.taskId}
@@ -193,7 +201,7 @@ export function Board({
     group === "全部" && !showEmptyCols && nonEmptyCols.length > 0
       ? nonEmptyCols
       : colBuckets;
-  const tabNames = ["全部", ...allGroupNames];
+  const tabNames = ["待我决策", "进行中", "全部", "已完成"];
   return (
     <>
       <div className="heading">
@@ -202,7 +210,7 @@ export function Board({
       <div className="toolbar">
         <div className="tabs" role="tablist" aria-label="任务状态筛选">
           {tabNames.map((name) => {
-            const count =
+            const total = name === "待我决策" ? count :
               name === "全部"
                 ? baseTasks.length
                 : baseTasks.filter((t) => match(t, name)).length;
@@ -214,12 +222,16 @@ export function Board({
                 onClick={() => choose(name)}
               >
                 {name}
-                <small>{count}</small>
+                <small>{total}</small>
               </button>
             );
           })}
         </div>
         <div className="flex items-center gap-3">
+          <Select variant="field" ariaLabel="按项目筛选" value={projectFilter}
+            onChange={id => { setProjectFilter(id); jump(0); }}
+            options={[{value: "", label: "全部项目"}, ...data.projects.map(p => ({value:p.id,label:projectLabel(p, data.projects),title:p.rootPath}))]} />
+          {group !== "待我决策" && <>
           <Select
             variant="field"
             className="filter-select"
@@ -247,9 +259,10 @@ export function Board({
               </button>
             ))}
           </div>
+          </>}
         </div>
       </div>
-      {!filtered.length ? (
+      {group === "待我决策" ? decisions : !filtered.length ? (
         <Empty>
           {data.sync !== "实时同步中"
             ? data.sync
@@ -336,12 +349,14 @@ export function Board({
 }
 
 export function Create({
+  data,
   draft,
   close,
   open,
   run,
   busy,
 }: {
+  data: Data;
   draft: Draft;
   close: () => void;
   open: (id: string) => void;
@@ -355,7 +370,13 @@ export function Create({
       : crypto.getRandomValues(new Uint32Array(4)).join("-"),
   );
   const [mode, choose] = useState<string>(draft.mode || "team-collab");
+  const [editing, setEditing] = useState(false);
+  const [projectId, setProjectId] = useState(() => draft.targetBotId || draft.mode && draft.mode !== "code-and-verify"
+    ? draft.projectId || data.projects[0]?.id || ""
+    : defaultProject(data.projects, data.bots, draft.projectId)?.id || "");
+  const project = data.projects.find(p => p.id === projectId);
   async function save(f: FormData) {
+    if (!project) throw Error("请先选择所属项目");
     const result = await api<{ task: Task }>("tasks", {
       idempotencyKey,
       sourceLobby: draft.sourceLobby,
@@ -365,7 +386,9 @@ export function Create({
       requiredTags: field(f, "tags"),
       maxMembers: Number(f.get("members")),
       maxRounds: Number(f.get("rounds")),
-      cwd: field(f, "cwd"),
+      projectId,
+      targetBotId: draft.targetBotId,
+      cwd: project.rootPath,
       requireReview: f.has("review"),
       acceptanceCriteria: field(f, "criteria").split(/\r?\n/).filter(Boolean),
     });
@@ -375,6 +398,16 @@ export function Create({
   return (
     <Modal title="新建任务" close={close}>
       <Form busy={busy} save={(f) => run(() => save(f))} submit="创建任务">
+        <div className="form-field">
+          <span className="form-label">所属项目</span>
+          <Select variant="field" ariaLabel="所属项目" value={projectId} disabled={!!draft.targetBotId}
+            onChange={setProjectId} placeholder="请选择所属项目" options={data.projects.map(p => ({value:p.id,label:projectLabel(p, data.projects),title:p.rootPath}))} />
+          <small>{project?.rootPath || "请选择项目，已跳过空目录和无可写同事的项目"}</small>
+          {project && !hasWriter(project, data.bots) && <div className="warning">暂无可执行编码的同事，请先加入可写同事。
+            <button type="button" onClick={() => setEditing(true)}>编辑团队</button>
+          </div>}
+          {draft.targetBotId && <small>指定主责 · {data.bots.find(b => b.id === draft.targetBotId)?.name}</small>}
+        </div>
         <Field
           name="title"
           label="任务名称"
@@ -386,6 +419,7 @@ export function Create({
           <Select
             variant="field"
             ariaLabel="任务类型"
+            disabled={!!draft.targetBotId}
             value={mode}
             onChange={choose}
             options={Object.entries(modes).map(([k, v]) => ({
@@ -435,15 +469,62 @@ export function Create({
               value={draft.maxRounds || 6}
             />
           </div>
-          <Field name="cwd" label="工作目录" value={draft.cwd} />
           <label>
             <input type="checkbox" name="review" defaultChecked />{" "}
             交付前需要人工验收
           </label>
         </details>
       </Form>
+      {editing && project && <ProjectEditor data={data} project={project} run={run} busy={busy}
+        close={() => setEditing(false)} removed={() => setProjectId("")} />}
     </Modal>
   );
+}
+
+export function ArbitrationActions({ task: t, data, run, blocked }: {
+  task: Task; data: Data; run: Run; blocked: boolean;
+}) {
+  const [mode, setMode] = useState<"clarify" | "reassign">();
+  const [feedback, setFeedback] = useState("");
+  const [target, setTarget] = useState("");
+  const [editing, setEditing] = useState(false);
+  const project = data.projects.find(p => p.id === t.projectId);
+  const build = t.mode === "code-and-verify" || requestsImplementation(t.effectiveRequirement || t.requirement || "");
+  const candidates = data.bots.filter(b => b.enabled && b.creditScore >= 90 && b.supportedTaskTypes.includes(t.mode)
+    && (!leadRole(t.mode) || b.role === leadRole(t.mode)) && project?.members.some(m => m.botId === b.id)
+    && (!build || canImplement(b, project)));
+  function act(action: "clarify" | "reassign" | "skip" | "abort") {
+    void run(async () => {
+      await api("tasks/" + encodeURIComponent(t.taskId) + "/" + action, {
+        feedback: action === "clarify" ? feedback.trim() : undefined, targetBotId: action === "reassign" ? target : undefined,
+      });
+      setMode(undefined);
+      setFeedback("");
+    }, action === "abort" ? "已终止任务" : "已继续执行，本次决定不扣信用分");
+  }
+  return <div className="decision-controls">
+    {mode === "clarify" && <textarea aria-label="补充说明" rows={2} value={feedback} onChange={e => setFeedback(e.target.value)}
+      placeholder="补充要求，或回复「按默认来」授权直接交付" />}
+    {mode === "reassign" && <>
+      <select aria-label="改派同事" value={target} onChange={e => setTarget(e.target.value)}>
+        <option value="">请选择执行同事</option>
+        {candidates.map(b => <option value={b.id} key={b.id}>{b.name}</option>)}
+      </select>
+      {project && <button type="button" onClick={() => setEditing(true)}>编辑团队 / 加入可写同事</button>}
+    </>}
+    {mode ? <>
+      <button type="button" className="d-primary" disabled={blocked || !(mode === "clarify" ? feedback.trim() : target)}
+        onClick={() => act(mode)}>{mode === "clarify" ? "继续执行" : "确认改派"}</button>
+      <button type="button" onClick={() => setMode(undefined)}>取消</button>
+    </> : <>
+      <button type="button" className="d-primary" disabled={blocked} onClick={() => setMode("clarify")}>补充说明继续</button>
+      <button type="button" disabled={blocked} onClick={() => setMode("reassign")}>改派</button>
+      <button type="button" disabled={blocked} onClick={() => { if (confirm("跳过当前请示，按默认方案继续执行？")) act("skip"); }}>跳过此步</button>
+      <button type="button" disabled={blocked} onClick={() => { if (confirm("确定终止此任务？")) act("abort"); }}>终止任务</button>
+    </>}
+    {editing && project && <ProjectEditor data={data} project={project} busy={blocked} run={run}
+      close={() => setEditing(false)} removed={() => setMode(undefined)} />}
+  </div>;
 }
 
 export function Detail({
@@ -530,7 +611,7 @@ export function Detail({
                       {m.fromBotName} · 第 {m.round} 轮
                     </span>
                   </h3>
-                  <Markdown text={m.content || m.message || ""} />
+                  <Markdown text={m.action === "escalate" ? "已发起请示" : m.content || m.message || ""} />
                 </article>
               );
             })
@@ -547,8 +628,8 @@ export function Detail({
                   </time>{" "}
                   · {botName(step.botId)} · {stepStatusLabel(step.status)}
                 </small>
-                <h3>{step.title}</h3>
-                {step.detail && <p>{step.detail}</p>}
+                <h3>{readableStep(step).title}</h3>
+                {readableStep(step).detail && <p>{readableStep(step).detail}</p>}
               </article>
             ))
           ) : (
@@ -557,7 +638,10 @@ export function Detail({
         {tab === "任务信息" && (
           <>
             <h3>需求</h3>
-            <p>{t.requirement}</p>
+            <p>{t.effectiveRequirement || t.requirement}</p>
+            {!!t.revisionHistory?.length && <details><summary>需求修订记录（{t.revisionHistory.length}）</summary>
+              {t.revisionHistory.map(r => <p key={r.at}>{time(r.at)} · {r.feedback || "改派执行同事"}</p>)}
+            </details>}
             <details className="detail-tech-fold">
               <summary>
                 验收标准
@@ -571,6 +655,7 @@ export function Detail({
             <details className="detail-tech-fold">
               <summary>技术与审计明细</summary>
               <p>任务编号：{t.taskId}</p>
+              {t.queueReason && <p>{t.queueReason}</p>}
               {t.workspaceDir && <p>工作目录：{t.workspaceDir}</p>}
               {t.artifactDir && <p>产物目录：{t.artifactDir}</p>}
               {t.contract && (
@@ -581,7 +666,7 @@ export function Detail({
           </>
         )}
       </div>
-      {reject ? (
+      {isArbitrationTask(t) ? <ArbitrationActions task={t} data={data} run={run} blocked={busy || data.backendMode === "go-only"} /> : reject ? (
         <Form
           busy={busy}
           submit="确认打回"
@@ -602,7 +687,7 @@ export function Detail({
             </Action>
           ) : t.status === "IN_REVIEW" ? (
             <>
-              <Action onClick={() => set(true)}>打回重做</Action>
+              <Action onClick={() => set(true)}>提出修改</Action>
               <Action
                 primary
                 onClick={() => act("approve", { note: "人工确认通过" })}

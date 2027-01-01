@@ -14,6 +14,7 @@
     "workbench": "node src/mcp/server.ts",
     "mcp": "node src/mcp/server.ts",
     "smoke:mcp": "node scripts/smoke-mcp.ts",
+    "smoke:projects": "node --experimental-test-module-mocks scripts/smoke-projects.ts",
     "smoke:tasks": "node --experimental-test-module-mocks scripts/smoke-tasks.ts",
     "feishu": "node src/feishu/bot.ts",
     "demo:prd": "node src/index.ts --mode prd-review",

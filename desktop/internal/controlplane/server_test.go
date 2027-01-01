@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +20,112 @@ import (
 	"agent-bots-pi/desktop/internal/auth"
 	"agent-bots-pi/desktop/internal/taskstore"
 )
+
+func TestNodeStartupExit(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node unavailable")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "src", "mcp")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.ts"), []byte("console.error('private-marker'); process.exit(7)"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	proxy := NewLazyNodeProxy(root, time.Minute, nil, nil)
+	defer proxy.Stop()
+	start := time.Now()
+	err := proxy.EnsureRunning(context.Background())
+	elapsed := time.Since(start)
+	t.Logf("startup failure after %v", elapsed)
+	if err == nil || !strings.Contains(err.Error(), "Node") || strings.Contains(err.Error(), "private-marker") || elapsed > 3*time.Second {
+		t.Fatalf("unexpected startup error %v", err)
+	}
+}
+
+func TestProjectSnapshotAndPickerAuth(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".runtime", "mcp-tasks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(file string, data any) {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(file, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, ".runtime", "projects.json"), []any{map[string]any{"id": "p", "rootPath": root}})
+	write(filepath.Join(dir, "old.json"), map[string]any{"taskId": "old", "workspaceDir": filepath.ToSlash(root)})
+	for _, mode := range []BackendMode{BackendGoOnly, BackendGoHybrid} {
+		authMgr, err := auth.New(auth.Config{Mode: auth.ModeStrict, Token: "test", BindHost: "127.0.0.1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := taskstore.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := Start(Config{BackendMode: mode, Auth: authMgr, ProjectRoot: root, TaskStore: store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Close()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL()+"/api/projects", nil)
+		req.Header.Set("Authorization", "Bearer test")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload struct{ Projects []map[string]any }
+		err = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		if err != nil || len(payload.Projects) != 1 || payload.Projects[0]["id"] != "p" {
+			t.Fatalf("unexpected project response %v %v", payload, err)
+		}
+		if dir, err := srv.reader.projectDirectory("p"); err != nil || dir != root {
+			t.Fatalf("associated directory: %q, %v", dir, err)
+		}
+		for _, tc := range []struct {
+			id      string
+			desktop bool
+			want    int
+		}{{"p", false, 403}, {"missing", true, 404}} {
+			req, _ := http.NewRequest(http.MethodPost, srv.URL()+"/api/projects/"+tc.id+"/open-folder", strings.NewReader(`{"rootPath":"ignored"}`))
+			req.Header.Set("Authorization", "Bearer test")
+			if tc.desktop {
+				req.Header.Set("X-Guse-Desktop", "webview")
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if mode == BackendGoOnly {
+				tc.want = 403
+			}
+			if resp.StatusCode != tc.want {
+				t.Fatalf("open returned %d, want %d", resp.StatusCode, tc.want)
+			}
+		}
+		snap := srv.reader.SnapshotPayload(string(mode), "strict")
+		if len(snap["projects"].([]map[string]any)) != 1 || snap["tasks"].([]map[string]any)[0]["projectId"] != "p" {
+			t.Fatal("missing projects or legacy binding in snapshot")
+		}
+		resp, err = http.Post(srv.URL()+"/api/projects/pick-folder", "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized || (srv.NodeProxy() != nil && srv.NodeProxy().Status().Starts != 0) {
+			t.Fatal("picker must require authentication and snapshot must not start Node")
+		}
+	}
+}
 
 func TestGoOnlyAuthDegradeAndDurableTaskGet(t *testing.T) {
 	stateDir := t.TempDir()

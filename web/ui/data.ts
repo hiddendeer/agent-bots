@@ -5,10 +5,15 @@ import type { LobbyTopic, LobbyMessage } from "../../src/lobby/lobby-store";
 import type { MemorySnapshot } from "../../src/memory/types";
 import type { MarketplaceSnapshot } from "../../src/marketplace/types";
 
+export type { ProjectRecord as Project, ProjectMember } from "../../src/blackboard/project-store";
+import type { ProjectRecord } from "../../src/blackboard/project-store";
+import type { TelemetryDashboardSnapshot, TelemetryEvent } from "../../src/telemetry/types";
 export type Task = McpTaskRecord;
 export type Bot = BotProfile;
 export type Draft = Partial<NonNullable<LobbyMessage["taskDraft"]>> & {
   sourceLobby?: { topicId: string; messageId: string };
+  projectId?: string;
+  targetBotId?: string;
   cwd?: string;
 };
 export const modes = {
@@ -156,7 +161,7 @@ export interface DetectedEngine {
 export function engineStatus(e: DetectedEngine) {
   const version = e.version ? " " + e.version : "";
   switch (e.source) {
-    case "builtin": return e.available ? "API 已配置" : "API 未配置";
+    case "builtin": return e.available ? "密钥待验证" : "未配置有效密钥";
     case "local": return "本机已安装" + version;
     case "cache": return "已缓存" + version;
     case "cli": return e.available ? "已安装 CLI · 需适配器" : "已安装 CLI · 缺少 npx";
@@ -197,6 +202,8 @@ export function useEngineDetection(enabled: boolean) {
 
 interface Store {
   backendMode?: string;
+  projects: ProjectRecord[];
+  telemetry?: Partial<TelemetryDashboardSnapshot> & { events?: TelemetryEvent[] };
   overview?: {
     service?: {
       projectRoot?: string;
@@ -213,9 +220,11 @@ interface Store {
   marketplace?: MarketplaceSnapshot;
   acpPresets: AcpPreset[];
 }
-const initial: Store = { tasks: [], bots: [], topics: [], acpPresets: [] };
+const initial: Store = { projects: [], tasks: [], bots: [], topics: [], acpPresets: [] };
 function update(s: Store, e: WorkbenchEvent): Store {
   switch (e.type) {
+    case "projects_update":
+      return { ...s, projects: e.projects };
     case "task_update":
       return {
         ...s,
@@ -291,7 +300,7 @@ export function useStore() {
         set((s) => update(s, { ...JSON.parse(e.data), type: name })),
       );
     }
-    for (const key of ["memories", "marketplace", "topics"]) {
+    for (const key of ["memories", "marketplace", "topics", "telemetry", "projects"]) {
       stream.addEventListener(
         (key === "topics" ? "lobby" : key) + "_update",
         (e) => {
@@ -310,7 +319,10 @@ export function useStore() {
     setSync("连接中");
     retry((n) => n + 1);
   }
-  return { ...data, sync, ready, failure, reconnect };
+  function setProjects(projects: ProjectRecord[]) {
+    set(s => ({ ...s, projects }));
+  }
+  return { ...data, sync, ready, failure, reconnect, setProjects };
 }
 export type Data = ReturnType<typeof useStore>;
 export type Run = (

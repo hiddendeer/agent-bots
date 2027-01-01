@@ -683,11 +683,16 @@ func main() {
 		go func() {
 			ctx := context.Background()
 			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				refreshDoctor(ctx)
-			}()
+			// Full diagnostics invokes node --version and ACP adapters. Keep the
+			// Go workbench cold path free of Node, including short-lived probes.
+			if opts.mode == "diagnostics" || backendMode == controlplane.BackendNode {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					refreshDoctor(ctx)
+				}()
+			}
+			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				if err := abpMgr.Start(ctx); err != nil {

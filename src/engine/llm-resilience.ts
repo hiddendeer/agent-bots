@@ -78,6 +78,20 @@ export class InfraExecutionError extends Error {
   }
 }
 
+export function hasModelKey(key: string | undefined): boolean {
+  return !!key?.trim() && !/(?:placeholder|^test$|^dummy$|^invalid$|^your[-_ ]?(?:api[-_ ]?)?key|^change[-_ ]?me$|^sk-?x+$)/i.test(key.trim());
+}
+
+export function requireModelKey(key: string, channel: ChannelId = "primary"): void {
+  if (hasModelKey(key)) return;
+  const name = channel === "primary" ? "LLM_API_KEY" : "FALLBACK_LLM_API_KEY";
+  const message = `Pi 模型需要有效的 ${name}，请在 .env 中填写后重启服务。可写同事也可在「环境」切换到本机 ACP。`;
+  throw new InfraExecutionError({
+    category: "auth_error", isInfra: true, retryable: false, shouldSwitchChannel: true,
+    cooldownMs: 0, humanReason: message, rawMessage: message,
+  });
+}
+
 export function classifyError(err: unknown): ErrorClassification {
   if (err instanceof InfraExecutionError) {
     return err.classification;
@@ -130,6 +144,7 @@ export function classifyError(err: unknown): ErrorClassification {
 
   // 3. 鉴权 / Key 失效
   if (
+    /^(?:401|403)\b/.test(lower) ||
     lower.includes("http 401") ||
     lower.includes("http 403") ||
     lower.includes("invalid_api_key") ||
@@ -143,8 +158,8 @@ export function classifyError(err: unknown): ErrorClassification {
       retryable: false,
       shouldSwitchChannel: true,
       cooldownMs: 300_000,
-      humanReason: "大模型 API Key 鉴权失败或已失效",
-      rawMessage: raw,
+      humanReason: "模型鉴权失败，请检查 .env 的 LLM_API_KEY 或备用通道密钥后重启服务",
+      rawMessage: "模型鉴权失败",
     };
   }
 
@@ -370,7 +385,7 @@ export function recordChannelSuccess(id: ChannelId): void {
 export function recordChannelFailure(id: ChannelId, err: unknown): ErrorClassification {
   const cls = classifyError(err);
   const st = ensureChannelState(id);
-  if (!st || !cls.isInfra) return cls;
+  if (!st || !cls.isInfra || !hasModelKey(getChannelSpec(id)?.apiKey)) return cls;
 
   st.consecutiveFailures += 1;
   st.lastError = cls.humanReason;
@@ -468,7 +483,7 @@ export async function runRecoveryProbeOnce(): Promise<void> {
       if (!st || st.status !== "open") continue;
       if (st.openUntil && Date.now() < Date.parse(st.openUntil)) continue;
       const spec = getChannelSpec(id);
-      if (!spec) continue;
+      if (!spec || !hasModelKey(spec.apiKey)) continue;
       const ok = await probeSingleChannel(spec);
       if (ok) {
         recordChannelSuccess(id);
@@ -738,6 +753,7 @@ export async function callResilientLlm(params: {
         throw new Error("aborted");
       }
       try {
+        requireModelKey(spec.apiKey, spec.id);
         const res = await fetchOnceOnChannel({
           spec,
           instructions: params.instructions,

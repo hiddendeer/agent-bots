@@ -1,131 +1,7 @@
 import type { CSSProperties, KeyboardEvent } from "react";
-import { title, type Bot, type Task } from "./data";
-import { botShortName } from "./squads";
-
-export type OfficeState = "work" | "wait" | "idle";
-
-export interface BotOfficeStatus {
-  state: OfficeState;
-  label: string;
-  taskText: string;
-  bubble: string;
-  task?: Task;
-  isDecision: boolean;
-  disabled: boolean;
-}
-
-const WORKING_BUBBLE_BY_ROLE: Record<Bot["role"], string> = {
-  "prd-reviewer": "评审中",
-  "rd-planner": "拆解中",
-  "qa-designer": "编写用例",
-  reviewer: "审查中",
-  coder: "编码中",
-  verifier: "验收中",
-  specialist: "工作中",
-};
-
-function sortByUpdatedDesc(tasks: Task[]): Task[] {
-  return [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-}
-
-function directOwnerMatch(t: Task, botId: string): boolean {
-  return t.activeBotId === botId || t.assignedBotId === botId;
-}
-
-function teamFallbackMatch(t: Task, botId: string): boolean {
-  if (t.leadBotId === botId) return true;
-  if (!t.activeBotId && !t.assignedBotId && t.teamMembers?.includes(botId)) {
-    return true;
-  }
-  return false;
-}
-
-export function resolveBotOfficeStatus(
-  bot: Bot,
-  tasks: Task[],
-): BotOfficeStatus {
-  if (!bot.enabled) {
-    return {
-      state: "idle",
-      label: "已停用",
-      taskText: "已停用",
-      bubble: "",
-      isDecision: false,
-      disabled: true,
-    };
-  }
-
-  const ordered = sortByUpdatedDesc(tasks);
-  const direct = ordered.filter((t) => directOwnerMatch(t, bot.id));
-  const fallback = ordered.filter((t) => teamFallbackMatch(t, bot.id));
-
-  const pick = (
-    list: Task[],
-    status: Task["status"],
-  ): Task | undefined => list.find((t) => t.status === status);
-
-  const running = pick(direct, "RUNNING") || pick(fallback, "RUNNING");
-  if (running) {
-    return {
-      state: "work",
-      label: "工作中",
-      taskText: title(running),
-      bubble: WORKING_BUBBLE_BY_ROLE[bot.role] || "工作中",
-      task: running,
-      isDecision: false,
-      disabled: false,
-    };
-  }
-
-  const reviewing = pick(direct, "IN_REVIEW") || pick(fallback, "IN_REVIEW");
-  if (reviewing) {
-    return {
-      state: "wait",
-      label: "等你决策",
-      taskText: title(reviewing),
-      bubble: "等你决策",
-      task: reviewing,
-      isDecision: true,
-      disabled: false,
-    };
-  }
-
-  const paused =
-    pick(direct, "PAUSED_INFRA") || pick(fallback, "PAUSED_INFRA");
-  if (paused) {
-    return {
-      state: "wait",
-      label: "通道暂停",
-      taskText: title(paused),
-      bubble: "通道暂停",
-      task: paused,
-      isDecision: false,
-      disabled: false,
-    };
-  }
-
-  const queued = pick(direct, "QUEUED") || pick(fallback, "QUEUED");
-  if (queued) {
-    return {
-      state: "work",
-      label: "排队中",
-      taskText: title(queued),
-      bubble: "排队中",
-      task: queued,
-      isDecision: false,
-      disabled: false,
-    };
-  }
-
-  return {
-    state: "idle",
-    label: "空闲",
-    taskText: "空闲",
-    bubble: "",
-    isDecision: false,
-    disabled: false,
-  };
-}
+import type { Bot, Task } from "./data";
+import { botShortName, resolveBotOfficeStatus, roster, summarizeWorkspacePulse, type BotOfficeStatus, type OfficeState } from "./squads";
+export { resolveBotOfficeStatus } from "./squads";
 
 interface FloorSpec {
   id: string;
@@ -140,13 +16,13 @@ const FLOOR_SPECS: readonly FloorSpec[] = [
   {
     id: "2f",
     floorLabel: "2F",
-    title: "产研测小队",
+    title: "产研测",
     roles: ["prd-reviewer", "rd-planner", "qa-designer"],
   },
   {
     id: "3f",
     floorLabel: "3F",
-    title: "研发交付 · 代码审查小队",
+    title: "研发交付 · 代码审查",
     roles: ["coder", "reviewer", "verifier"],
     allowWalker: true,
   },
@@ -200,7 +76,7 @@ export function deriveOfficeFloors(bots: Bot[]): OfficeFloor[] {
   return FLOOR_SPECS.map((spec) => ({
     spec,
     bots: map.get(spec.id) || [],
-  })).filter((f) => f.bots.length > 0);
+  }));
 }
 
 interface CharacterStyle {
@@ -368,7 +244,7 @@ function SeatedPerson({
   const screenFill = isWork ? "#cfe4fa" : isWait ? "#fbe8c5" : "#66788a";
   const lineStroke = isWork ? "#7aa8d8" : "#d9a043";
   const bubbleFill = isWait ? "#e8a13a" : "#1a73e8";
-  const bubbleWidth = status.bubble.length >= 4 ? 76 : 64;
+  const bubbleWidth = Math.max(64, status.bubble.length * 14 + 18);
   const cls = [
     "office-person",
     isWork ? "is-working" : "",
@@ -883,12 +759,14 @@ export function botPermissionInfo(bot: Bot): {
 }
 
 export function OfficeView({
+  projectId,
   bots,
   tasks,
   selectedBotId,
   onSelectBot,
 }: {
   bots: Bot[];
+  projectId?: string;
   tasks: Task[];
   selectedBotId?: string;
   onSelectBot?: (botId: string) => void;
@@ -897,11 +775,12 @@ export function OfficeView({
   const activeBots = bots.filter((b) => b.enabled);
   const floors = deriveOfficeFloors(activeBots);
   const statusMap = new Map<string, BotOfficeStatus>(
-    activeBots.map((b) => [b.id, resolveBotOfficeStatus(b, tasks)]),
+    activeBots.map((b) => [b.id, resolveBotOfficeStatus(b, tasks, projectId)]),
   );
 
   return (
     <div className="office-floors">
+      <p className="team-subhead" title={roster(bots).hint}>{roster(bots).label} · {summarizeWorkspacePulse(tasks, bots, tasks.filter(t => t.projectId === projectId && t.status === "IN_REVIEW").length, projectId)}</p>
       {floors.map(({ spec, bots: members }) => {
         // 3F 可保留一位空闲验收同事在走廊走动巡逻；有真实任务时自动回工位
         let walkerBot: Bot | undefined;
@@ -931,17 +810,11 @@ export function OfficeView({
         const svgH = Math.max(204, rows.length * rowHeight + 12);
         const plantX = viewW - 44;
 
-        let workCount = 0;
-        let waitCount = 0;
-        for (const m of members) {
-          const st = statusMap.get(m.id)?.state;
-          if (st === "work") workCount++;
-          else if (st === "wait") waitCount++;
-        }
-
         const metaParts = [`${members.length} 人`];
-        if (workCount > 0) metaParts.push(`${workCount} 人工作中`);
-        if (waitCount > 0) metaParts.push(`${waitCount} 人等你决策`);
+        for (const label of ["等你决策", "工作中", "排队中", "通道暂停"]) {
+          const count = members.filter(m => statusMap.get(m.id)?.label === label).length;
+          if (count) metaParts.push(`${count} 人${label}`);
+        }
 
         return (
           <section className="office-floor" key={spec.id} aria-label={`${spec.floorLabel} ${spec.title}`}>

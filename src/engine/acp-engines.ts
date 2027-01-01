@@ -1,3 +1,4 @@
+import { getSystemHealthSnapshot, hasModelKey } from "./llm-resilience.ts";
 import { execFile } from "node:child_process";
 import { existsSync, accessSync, constants, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -104,13 +105,14 @@ export async function detectEngines() {
       version: file ? await version(file) : undefined,
     };
   }));
-  const configured = !!process.env.LLM_API_KEY?.trim();
+  const configured = hasModelKey(process.env.LLM_API_KEY) && getSystemHealthSnapshot().primary.lastCategory !== "auth_error";
   return [...entries, { id: "pi-sdk", source: "builtin", available: configured, command: "", args: [] }];
 }
 
 export function resolveAcpLaunch(backend: BotBackendConfig) {
-  const command = backend.command?.trim() || "";
-  const args = backend.args || [];
+  const presetDefaults = backend.command?.trim() ? undefined : ACP_PRESETS.find(p => p.id === backend.preset);
+  const command = backend.command?.trim() || presetDefaults?.command || "";
+  const args = presetDefaults?.args ?? backend.args ?? [];
   const original = { command, args, env: backend.env, timeout: command === "npx" ? 120_000 : 20_000 };
   const engine = engines.find(e => e.id === backend.preset);
   if (!engine) return original;

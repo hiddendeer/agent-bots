@@ -1,4 +1,5 @@
 import { loadConfig } from "../config/env.ts";
+import { authorizesDefaults } from "../blackboard/task-policy.ts";
 import { callResilientLlm } from "../engine/llm-resilience.ts";
 import type { DistilledTaskDraft } from "../lobby/task-distiller.ts";
 import type { McpTaskRecord } from "../mcp/task-store.ts";
@@ -275,6 +276,7 @@ async function runReconcileStage(params: {
  * 通用两阶段提炼与入库入口（支持显式指令、任务验收、打回教训、立项共识）
  */
 export async function extractAndReconcileMemory(params: {
+  projectId?: string;
   rawText: string;
   source: MemorySource;
   sourceRef?: string;
@@ -310,6 +312,7 @@ export async function extractAndReconcileMemory(params: {
     for (const fact of facts) {
       const ns = resolveNamespace({
         scope: fact.scope,
+        projectId: params.projectId,
         projectLabel: fact.projectLabel,
         botId: fact.botId ?? params.defaultBotId,
       });
@@ -321,26 +324,15 @@ export async function extractAndReconcileMemory(params: {
     const outcomes: MemoryActionOutcome[] = [];
 
     for (const [namespace, nsFacts] of byNs.entries()) {
-      // 取最相关的历史记忆：优先本 Namespace，对 team/project 额外补充跨 team+project 语义命中以防跨层漏掉冲突更新
-      const queryCombined = nsFacts.map((f) => f.content).join(" ");
-      const searchedSameNs = await searchMemories(queryCombined, {
-        namespaces: [namespace],
-        limit: 6,
-        includeRelated: false,
+      // Reconciliation may only update, extend or forget records in this exact partition.
+      const matches = await searchMemories(nsFacts.map(f => f.content).join(" "), {
+        namespaces: [namespace], projectId: params.projectId, botId: params.defaultBotId,
+        limit: 6, includeRelated: false,
       });
-      const searchedCross =
-        nsFacts[0]?.scope === "team" || nsFacts[0]?.scope === "project"
-          ? await searchMemories(queryCombined, {
-              scopes: ["team", "project"],
-              limit: 4,
-              includeRelated: false,
-            })
-          : [];
-      const recent = listActiveByNamespace(namespace, 6);
       const existingMap = new Map<string, MemoryRecord>();
-      for (const hit of searchedSameNs) existingMap.set(hit.record.id, hit.record);
-      for (const hit of searchedCross) existingMap.set(hit.record.id, hit.record);
-      for (const rec of recent) existingMap.set(rec.id, rec);
+      for (const rec of [...matches.map(m => m.record), ...listActiveByNamespace(namespace, 6)]) {
+        if (rec.projectId === params.projectId) existingMap.set(rec.id, rec);
+      }
       const existing = [...existingMap.values()].slice(0, 10);
 
       const decisions = await runReconcileStage({
@@ -377,6 +369,7 @@ export async function extractAndReconcileMemory(params: {
           // 若旧条目已置顶且非用户显式覆盖，降级为 EXTEND 避免误覆核心规范
           if (targetRecord.pinned && !params.explicitOverridePinned) {
             const extRec = await addMemoryRecord({
+              projectId: params.projectId,
               scope,
               namespace,
               projectLabel: firstFact.projectLabel ?? targetRecord.projectLabel,
@@ -393,6 +386,7 @@ export async function extractAndReconcileMemory(params: {
             outcomes.push({ action: "EXTEND", record: extRec, targetId: targetRecord.id, reason: "旧记忆已置顶，改为补充关联" });
           } else {
             const newRec = await addMemoryRecord({
+              projectId: params.projectId,
               scope,
               namespace,
               projectLabel: firstFact.projectLabel ?? targetRecord.projectLabel,
@@ -413,6 +407,7 @@ export async function extractAndReconcileMemory(params: {
 
         if (d.action === "EXTEND" && targetRecord) {
           const extRec = await addMemoryRecord({
+            projectId: params.projectId,
             scope,
             namespace,
             projectLabel: firstFact.projectLabel ?? targetRecord.projectLabel,
@@ -432,6 +427,7 @@ export async function extractAndReconcileMemory(params: {
 
         // ADD
         const added = await addMemoryRecord({
+          projectId: params.projectId,
           scope,
           namespace,
           projectLabel: firstFact.projectLabel,
@@ -459,9 +455,11 @@ export async function extractAndReconcileMemory(params: {
         .slice(0, 160);
       if (cleaned.length >= 4) {
         const rec = await addMemoryRecord({
+          projectId: params.projectId,
           scope: params.defaultScope,
           namespace: resolveNamespace({
             scope: params.defaultScope,
+            projectId: params.projectId,
             projectLabel: params.defaultProjectLabel,
             botId: params.defaultBotId,
           }),
@@ -521,7 +519,6 @@ export async function ingestApprovedTaskMemory(task: McpTaskRecord): Promise<Mem
 
   if (!deliverable.trim()) return { actions: [], skipped: true };
 
-  const projectLabel = (task.title || "").replace(/评审|拆解|测试|协同|任务/g, "").trim().slice(0, 18) || undefined;
   const rawText = [
     `已验收通过的任务：${task.title || task.taskId}`,
     task.reviewNote ? `验收人确认意见：${task.reviewNote}` : "",
@@ -535,9 +532,10 @@ export async function ingestApprovedTaskMemory(task: McpTaskRecord): Promise<Mem
     source: "task_approved",
     sourceRef: task.taskId,
     sourceLabel: `验收通过 · ${(task.title || task.taskId).slice(0, 20)}`,
-    defaultScope: projectLabel ? "project" : "team",
+    defaultScope: task.projectId ? "project" : "team",
     defaultKind: "static",
-    defaultProjectLabel: projectLabel,
+    projectId: task.projectId,
+    lockScope: true,
     allowDeterministicFallback: false,
   });
 }
@@ -548,7 +546,11 @@ export async function ingestRejectedTaskLesson(
   feedback: string,
 ): Promise<MemoryIngestionResult> {
   const cleanFeedback = feedback.trim();
-  if (!cleanFeedback) return { actions: [], skipped: true };
+  const logistics = /补充|提供|缺少|索取|发给|还要|需要/.test(cleanFeedback) &&
+    /资料|材料|附件|文档|需求信息|需求说明/.test(cleanFeedback) &&
+    !/漏洞|错误|失败|漏掉|缺陷|用例|修复|校验|超时|回归/.test(cleanFeedback);
+  const delegation = authorizesDefaults(cleanFeedback) && !/错误|缺陷|修复|失败|漏掉|校验|超时|回归/.test(cleanFeedback);
+  if (!cleanFeedback || logistics || delegation) return { actions: [], skipped: true };
 
   const botIds = new Set<string>();
   if (task.leadBotId) botIds.add(task.leadBotId);
@@ -569,6 +571,8 @@ export async function ingestRejectedTaskLesson(
       sourceRef: task.taskId,
       sourceLabel: `打回教训 · ${(task.title || task.taskId).slice(0, 18)}`,
       defaultScope: "bot",
+      lockScope: true,
+      projectId: task.projectId,
       defaultKind: "lesson",
       defaultBotId: botId,
       allowDeterministicFallback: true,
@@ -586,8 +590,8 @@ export async function ingestRejectedTaskLesson(
 export async function ingestDistilledTaskMemory(
   draft: Pick<DistilledTaskDraft, "title" | "summaryNote" | "acceptanceCriteria" | "requirement">,
   topicId: string,
+  projectId?: string,
 ): Promise<MemoryIngestionResult> {
-  const projectLabel = draft.title.slice(0, 18);
   const rawText = [
     `在大厅达成共识并立项的需求：${draft.title}`,
     draft.summaryNote ? `摘要：${draft.summaryNote}` : "",
@@ -604,9 +608,10 @@ export async function ingestDistilledTaskMemory(
     source: "lobby_distill",
     sourceRef: topicId,
     sourceLabel: `大厅立项 · ${draft.title.slice(0, 18)}`,
-    defaultScope: "project",
+    defaultScope: projectId ? "project" : "team",
     defaultKind: "dynamic",
-    defaultProjectLabel: projectLabel,
+    projectId,
+    lockScope: true,
     allowDeterministicFallback: false,
   });
 }

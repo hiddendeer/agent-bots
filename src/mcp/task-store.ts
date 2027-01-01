@@ -1,9 +1,15 @@
+import { canImplement, leadRole, requestsImplementation, authorizesDefaults, QuestionLimitError } from "../blackboard/task-policy.ts";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+  eligibleMember,
+  EnginePermissionError,
+  resolveBotAccess,
+  scoreAndSelectBot,
+  type BotRole,
   adjustBotCreditWeighted,
   type BotProfile,
   type CreditEventKind,
@@ -19,6 +25,7 @@ import {
 } from "../blackboard/contract.ts";
 import type { AdminDispatchDecision } from "../blackboard/admin-dispatcher.ts";
 import type { TeamBudget, TeamMessage } from "../blackboard/state.ts";
+import { pathKey, projectForPath, requireProject, listProjects, type ProjectRecord } from "../blackboard/project-store.ts";
 import { loadConfig } from "../config/env.ts";
 import {
   classifyError,
@@ -81,7 +88,13 @@ export interface McpTaskRecord {
   readonly createdAt: string;
   updatedAt: string;
   finishedAt?: string;
-  readonly workspaceDir: string;
+  projectId?: string;
+  targetBotId?: string;
+  effectiveRequirement?: string;
+  revisionHistory?: { at: string; action: string; previous: string; feedback: string; question?: string; targetBotId?: string }[];
+  questions?: Record<string, number>;
+  queueReason?: string;
+  workspaceDir: string;
   readonly artifactDir: string;
   requirement?: string;
   requiredTags?: string[];
@@ -112,6 +125,7 @@ export interface McpTaskRecord {
 }
 
 export type WorkbenchEvent =
+  | { readonly type: "projects_update"; readonly projects: ProjectRecord[] }
   | { readonly type: "task_update"; readonly task: McpTaskRecord }
   | { readonly type: "task_deleted"; readonly taskId: string }
   | { readonly type: "bots_update"; readonly bots: BotProfile[] }
@@ -139,12 +153,14 @@ function ensureStoreLoaded(): void {
   const { mcpTasksDir } = loadConfig();
   if (!existsSync(mcpTasksDir)) return;
 
+  const projects = listProjects();
   for (const file of readdirSync(mcpTasksDir)) {
     if (!file.endsWith(".json")) continue;
     try {
       const raw = readFileSync(join(mcpTasksDir, file), "utf8");
       const record = JSON.parse(raw) as McpTaskRecord;
       if (record.taskId) {
+        if (!record.projectId && record.workspaceDir) record.projectId = projectForPath(record.workspaceDir, projects)?.id;
         if (!Array.isArray(record.steps)) record.steps = [];
         if (!Array.isArray(record.teamMembers)) record.teamMembers = [];
         if (!Array.isArray(record.teamMessages)) record.teamMessages = [];
@@ -168,6 +184,7 @@ function ensureStoreLoaded(): void {
         }
         if (record.status === "RUNNING" || record.status === "QUEUED") {
           record.status = "ABORTED";
+          record.queueReason = undefined;
           record.currentStage = "interrupted";
           record.activePid = undefined;
           record.activeBotId = undefined;
@@ -185,6 +202,8 @@ function ensureStoreLoaded(): void {
 function cloneRecord(record: McpTaskRecord): McpTaskRecord {
   return {
     ...record,
+    revisionHistory: record.revisionHistory?.map(r => ({ ...r })),
+    questions: record.questions && { ...record.questions },
     requiredTags: record.requiredTags ? [...record.requiredTags] : [],
     teamMembers: record.teamMembers ? [...record.teamMembers] : [],
     contract: record.contract
@@ -287,6 +306,8 @@ export interface SubmitTaskInput {
   readonly teamBudget?: Partial<TeamBudget>;
   readonly acceptanceCriteria?: string[];
   readonly requireReview?: boolean;
+  readonly projectId?: string;
+  readonly targetBotId?: string;
   readonly cwd?: string;
 }
 
@@ -309,25 +330,34 @@ export interface SubmitTaskResult {
 // 单进程内从校验到关联完成之间不能 await，否则并发请求可能同时通过查重。
 export function submitTaskOnce(input: SubmitTaskInput): SubmitTaskResult {
   ensureStoreLoaded();
+  const cfg = loadConfig();
+  const cwd = input.cwd?.trim() ? resolve(input.cwd.trim()) : cfg.projectRoot;
+  const project = input.projectId !== undefined ? requireProject(input.projectId) : projectForPath(cwd);
   const source = input.sourceLobby;
   const topic = source && getLobbyTopic(source.topicId);
   const message = topic?.messages.find((m) => m.id === source?.messageId);
   if (source && !message) throw new LobbyMessageNotFound("未找到对应大厅消息");
   const idempotencyKey = input.idempotencyKey?.trim() || undefined;
+  function reuse(record: McpTaskRecord): SubmitTaskResult {
+    if (input.projectId !== undefined && record.projectId !== project?.id) {
+      throw new Error("该建单请求已关联其他项目，请检查任务归属");
+    }
+    return { task: cloneRecord(record), deduplicated: true, topic };
+  }
   if (idempotencyKey) {
     for (const record of taskStore.values()) {
       if (record.idempotencyKey === idempotencyKey) {
-        return { task: cloneRecord(record), deduplicated: true, topic };
+        return reuse(record);
       }
     }
   }
   const linked = message?.linkedTaskId && taskStore.get(message.linkedTaskId);
-  if (linked) return { task: cloneRecord(linked), deduplicated: true, topic };
+  if (linked) return reuse(linked);
 
-  const cfg = loadConfig();
   const taskId = `mcp-${randomUUID().slice(0, 8)}`;
   const now = nowIso();
-  const workspaceDir = input.cwd?.trim() ? resolve(input.cwd.trim()) : cfg.projectRoot;
+  validateTeam(project, input.mode, input.targetBotId, input.requirement);
+  const workspaceDir = project?.rootPath ?? cwd;
   const artifactDir = join(cfg.artifactsRoot, taskId);
   let requiredTags = (input.requiredTags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
   // 兼容历史确认卡：仅在原样提交且没有在岗 Bot 支持这些标签时移除自动建议。
@@ -353,9 +383,12 @@ export function submitTaskOnce(input: SubmitTaskInput): SubmitTaskResult {
     assignedBotId: "",
     createdAt: now,
     updatedAt: now,
+    projectId: project?.id,
+    targetBotId: input.targetBotId,
     workspaceDir,
     artifactDir,
     requirement: input.requirement,
+    effectiveRequirement: input.requirement,
     requiredTags,
     teamBudget,
     teamMembers: [],
@@ -397,7 +430,7 @@ export function submitTaskOnce(input: SubmitTaskInput): SubmitTaskResult {
   taskStore.set(taskId, record);
   emitTaskUpdate(record);
 
-  void runTaskInBackground(record, input.requirement);
+  void scheduleTask(record, input.requirement);
   return { task: cloneRecord(record), deduplicated: false, topic };
 }
 
@@ -488,7 +521,7 @@ function ensureContractFromDispatch(record: McpTaskRecord, decision: AdminDispat
     taskId: record.taskId,
     parties,
     leadBotId: decision.leadBotId,
-    scopeSummary: record.title || record.requirement || record.taskId,
+    scopeSummary: record.effectiveRequirement || record.requirement || record.title || record.taskId,
     acceptanceCriteria: record.acceptanceCriteria ?? [],
     maxRounds: record.teamBudget?.maxRounds ?? 6,
     maxMembers: record.teamBudget?.maxMembers ?? 4,
@@ -513,7 +546,7 @@ function ensureContractFromMatch(record: McpTaskRecord, botId: string, stage: st
         },
       ],
       leadBotId: botId,
-      scopeSummary: record.title || record.requirement || record.taskId,
+      scopeSummary: record.effectiveRequirement || record.requirement || record.title || record.taskId,
       acceptanceCriteria: record.acceptanceCriteria ?? [],
       maxRounds: record.teamBudget?.maxRounds ?? 4,
       maxMembers: record.teamBudget?.maxMembers ?? 1,
@@ -537,10 +570,129 @@ function ensureContractFromMatch(record: McpTaskRecord, botId: string, stage: st
   }
 }
 
+function allowsWrites(project: ProjectRecord | undefined, mode: McpTaskMode) {
+  return mode === "code-and-verify" ||
+    (mode === "team-collab" && (!project || project.members.some(m => m.permission === "read-write")));
+}
+
+function validateTeam(project: ProjectRecord | undefined, mode: McpTaskMode, target: string | undefined, requirement: string, reworkLead?: string) {
+  if (target && !project) throw new Error("请先选择项目");
+  const build = mode === "team-collab" && requestsImplementation(requirement);
+  const members = listBots().filter(b => eligibleMember(b, project) && b.supportedTaskTypes.includes(mode) &&
+    (!build || canImplement(b, project)));
+  const canLead = (b: BotProfile) => b.creditScore >= 90 || (b.id === reworkLead && b.creditScore >= 70);
+  if (build && !members.some(canLead)) {
+    throw new Error("本项目缺少有文件写入工具的可写同事，请在「项目团队 → 编辑」加入代码实现同事并授予可写权限。");
+  }
+  if (target && !members.some(b => b.id === target && canLead(b) && (!leadRole(mode) || b.role === leadRole(mode)))) {
+    throw new Error("指定同事不在当前项目、权限不足或无法主导协作");
+  }
+  const write = allowsWrites(project, mode);
+  if (mode === "team-collab") {
+    // The admin can select any eligible member unless the user named a solo lead.
+    for (const bot of members) {
+      if (bot.creditScore >= 70 && (!target || bot.id === target)) resolveBotAccess(bot, project, write);
+    }
+    return;
+  }
+  const roles: Record<typeof mode, BotRole[]> = {
+    "code-and-verify": ["coder", "verifier"],
+    review: ["reviewer"],
+    "prd-review": ["prd-reviewer"],
+    "rd-pipeline": ["prd-reviewer", "rd-planner", "qa-designer"],
+  };
+  for (const role of roles[mode]) {
+    // Match selectBotForRole in each workflow node, including downstream verification.
+    const chosen = target && role === leadRole(mode) ? members.find(b => b.id === target) :
+      scoreAndSelectBot({ project, role, taskType: mode }).chosen;
+    if (role === "coder" && !members.some(b => b.role === role && canLead(b))) {
+      throw new Error("本项目无可写研发同事，请在右侧「项目团队 → 编辑」添加或授权可写同事");
+    }
+    if (role === "verifier" && !chosen) {
+      throw new Error("请在右侧「项目团队 → 编辑」添加独立验收同事");
+    }
+    if (chosen) resolveBotAccess(chosen, project, write);
+  }
+}
+
+export function publishProjects() {
+  ensureStoreLoaded();
+  const projects = listProjects(true);
+  for (const task of taskStore.values()) {
+    if (!task.projectId && task.workspaceDir) {
+      task.projectId = projectForPath(task.workspaceDir, projects)?.id;
+      if (task.projectId) emitTaskUpdate(task);
+    }
+  }
+  eventBus.emit("event", { type: "projects_update", projects } satisfies WorkbenchEvent);
+}
+
+function disputedLead(record: McpTaskRecord) {
+  return record.reviewNote && record.verifyVerdict === "REJECT" ? record.contract?.leadBotId ?? undefined : undefined;
+}
+
+function resolveTaskProject(record: McpTaskRecord) {
+  const project = record.projectId ? requireProject(record.projectId) : projectForPath(record.workspaceDir);
+  validateTeam(project, record.mode, record.targetBotId, record.effectiveRequirement || record.requirement || "", disputedLead(record));
+  if (project) {
+    record.projectId = project.id;
+    record.workspaceDir = project.rootPath;
+  }
+  return project;
+}
+
+// Claim both identities: legacy cwd submissions and a re-linked project can share one directory.
+const writers = new Map<string, Promise<void>>();
+const queued = new Map<string, Promise<void>>();
+async function scheduleTask(record: McpTaskRecord, requirement: string, feedback?: string) {
+  if (record.status !== "QUEUED" || taskStore.get(record.taskId) !== record) return;
+  const keys: string[] = [];
+  let gate: Promise<void> | undefined;
+  let release: (() => void) | undefined;
+  try {
+    let project = resolveTaskProject(record);
+    const write = allowsWrites(project, record.mode);
+    if (write) {
+      keys.push("path:" + pathKey(record.workspaceDir));
+      if (project) keys.push("project:" + project.id);
+      const ahead = new Set(keys.map(k => writers.get(k)).filter(Boolean));
+      gate = new Promise<void>(done => { release = done; });
+      queued.set(record.taskId, gate);
+      for (const key of keys) writers.set(key, gate);
+      if (ahead.size) {
+        record.queueReason = "等待同项目前序写任务完成";
+        record.currentStage = "queued";
+        record.updatedAt = nowIso();
+        emitTaskUpdate(record);
+        await Promise.all([...ahead, persistTask(record).catch(console.error)]);
+        if (record.status !== "QUEUED" || taskStore.get(record.taskId) !== record || queued.get(record.taskId) !== gate) return;
+        project = resolveTaskProject(record);
+      }
+    }
+    record.queueReason = undefined;
+    await runTaskInBackground(record, requirement, feedback, project, write);
+  } catch (error) {
+    if (taskStore.get(record.taskId) !== record) return;
+    record.status = "FAILED";
+    record.currentStage = "failed";
+    record.queueReason = undefined;
+    record.error = error instanceof Error ? error.message : String(error);
+    record.updatedAt = record.finishedAt = nowIso();
+    emitTaskUpdate(record);
+    await persistTask(record).catch(console.error);
+  } finally {
+    for (const key of keys) if (writers.get(key) === gate) writers.delete(key);
+    if (queued.get(record.taskId) === gate) queued.delete(record.taskId);
+    release?.();
+  }
+}
+
 async function runTaskInBackground(
   record: McpTaskRecord,
   requirement: string,
-  extraFeedback?: string,
+  extraFeedback: string | undefined,
+  project: ProjectRecord | undefined,
+  allowWrite: boolean,
 ): Promise<void> {
   const cfg = loadConfig();
   const controller = new AbortController();
@@ -584,6 +736,19 @@ async function runTaskInBackground(
     await runWithExecutionContext(
       {
         taskId: record.taskId,
+        project,
+        allowWrite,
+        implementation: record.mode === "team-collab" && requestsImplementation(effectiveRequirement),
+        useDefaults: authorizesDefaults(effectiveRequirement),
+        questions: record.questions,
+        onQuestion: (stepKey, question) => {
+          record.breakerReason = question;
+          record.questions ??= {};
+          record.questions[stepKey] = (record.questions[stepKey] ?? 0) + 1;
+          updateContractStatus(record.contract, "PAUSED");
+        },
+        reworkLead: disputedLead(record),
+        targetBotId: record.targetBotId,
         signal: controller.signal,
         onDispatch: (decision) => {
           record.adminDispatch = decision;
@@ -843,7 +1008,7 @@ async function runTaskInBackground(
       snapshot.status = "IN_REVIEW";
       snapshot.currentStage = "needs_arbitration";
       if (snapshot.contract && snapshot.contract.status !== "BREACHED") {
-        updateContractStatus(snapshot.contract, "BREACHED", { settled: true });
+        updateContractStatus(snapshot.contract, "PAUSED");
       }
       pushStep(snapshot, {
         kind: "review",
@@ -896,6 +1061,13 @@ async function runTaskInBackground(
         status: "error",
       });
       snapshot.auditLog.push(`[${finished}] aborted by user`);
+    } else if (err instanceof EnginePermissionError || err instanceof QuestionLimitError) {
+      snapshot.status = "FAILED";
+      snapshot.currentStage = "failed";
+      snapshot.error = message;
+      updateContractStatus(snapshot.contract, "VOIDED", { settled: true });
+      pushStep(snapshot, { kind: "error", title: err instanceof QuestionLimitError ? "达到追问上限（免扣信用分）" : "引擎与权限冲突（免扣信用分）", detail: message, status: "error" });
+      snapshot.auditLog.push(`[${finished}] 配置冲突（免扣信用分）: ${message}`);
     } else {
       const cls = classifyError(err);
       if (cls.isInfra) {
@@ -948,8 +1120,11 @@ export async function abortBlackboardTask(taskId: string): Promise<McpTaskRecord
     return cloneRecord(record);
   }
 
-  if (record.status === "RUNNING" || record.status === "QUEUED") {
+  if (record.status === "RUNNING" || record.status === "QUEUED" || record.status === "PAUSED_INFRA" || isArbitration(record)) {
+    updateContractStatus(record.contract, "VOIDED", { settled: true });
     record.status = "ABORTED";
+    record.finishedAt = nowIso();
+    record.queueReason = undefined;
     record.currentStage = "aborted";
     record.activePid = undefined;
     record.activeBotId = undefined;
@@ -961,7 +1136,76 @@ export async function abortBlackboardTask(taskId: string): Promise<McpTaskRecord
   return cloneRecord(record);
 }
 
+function isArbitration(record: McpTaskRecord) {
+  return record.status === "IN_REVIEW" && (record.currentStage === "needs_arbitration" || !!record.breakerReason);
+}
+
+function reviseGoal(previous: string, feedback: string) {
+  // A replacement supersedes the old objective. Ordinary clarifications retain prior constraints.
+  const replacement = feedback.match(/^(?:那就|那|现在)?(?:不(?:要|用)?(?:写|做|开发).+?[，,。；;]|(?:改为|改成|换成|换为|改做|改写成)[:：]?)(.+)$/s);
+  const next = replacement?.[1]?.trim();
+  if (!next) return [previous, feedback].filter(Boolean).join("\n");
+  // Preserve the build intent when the replacement is just a noun, e.g. “改成雪花算法”.
+  return requestsImplementation(previous) && !requestsImplementation(next) && /脚本|文件|算法|函数|代码|程序/.test(next)
+    ? "实现" + next : next;
+}
+
+export async function resolveArbitration(
+  taskId: string, action: "clarify" | "reassign" | "skip", input: { feedback: string; targetBotId: string },
+) {
+  ensureStoreLoaded();
+  const record = taskStore.get(taskId);
+  if (!record) return;
+  if (!isArbitration(record) || activeControllers.has(taskId)) throw new Error("仅待决定的任务可以补充、改派或跳过。");
+  if (action === "clarify" && !input.feedback) throw new Error("请填写补充说明");
+  if (action === "reassign" && !input.targetBotId) throw new Error("请选择改派同事");
+  const project = record.projectId ? requireProject(record.projectId) : projectForPath(record.workspaceDir);
+  const previous = record.effectiveRequirement || record.requirement || record.title || "";
+  const feedback = action === "skip" ? "跳过本次请示，按默认方案继续并标注假设。" : input.feedback;
+  const goal = feedback ? reviseGoal(previous, feedback) : previous;
+  const changedGoal = !goal.startsWith(previous);
+  let targetBotId = action === "reassign" ? input.targetBotId : changedGoal ? undefined : record.targetBotId;
+  if (action === "skip") {
+    // Skip the blocked handoff. Prefer a different eligible executor, otherwise bypass the
+    // unanswered question with defaults when there is only one executor for the role.
+    const blocked = record.teamMessages?.at(-1)?.fromBotId || record.assignedBotId;
+    targetBotId = project ? scoreAndSelectBot({
+      project, role: leadRole(record.mode), taskType: record.mode, requireLeadEligible: true,
+      implementation: record.mode === "team-collab" && requestsImplementation(goal),
+      excludeBotIds: new Set([blocked]),
+    }).chosen?.id : undefined;
+  }
+  validateTeam(project, record.mode, targetBotId, goal);
+  const now = nowIso();
+  (record.revisionHistory ??= []).push({ at: now, action, previous, feedback, question: record.breakerReason, targetBotId });
+  record.effectiveRequirement = goal;
+  record.targetBotId = targetBotId;
+  if (changedGoal || action !== "clarify" || authorizesDefaults(feedback)) record.requiredTags = [];
+  if (changedGoal) {
+    record.title = deriveTitle(undefined, goal, record.mode);
+    record.acceptanceCriteria = [];
+  }
+  if (record.contract) record.contract = {
+    ...record.contract, scopeSummary: goal, acceptanceCriteria: record.acceptanceCriteria ?? [],
+  };
+  record.status = "QUEUED";
+  record.currentStage = "queued";
+  record.breakerReason = record.error = record.finishedAt = undefined;
+  record.assignedBotId = targetBotId || "";
+  record.workSummary = record.prdReport = record.qaTestcases = record.rdPlan = "";
+  record.verifyVerdict = "PENDING";
+  record.updatedAt = now;
+  const label = action === "skip" ? "已跳过阻塞步骤，继续执行" : action === "reassign" ? "已改派" : "已补充说明，继续执行";
+  pushStep(record, { kind: "review", title: label, detail: feedback, status: "done" });
+  record.auditLog.push(`[${now}] ${label}（免扣信用分）`);
+  await persistTask(record);
+  emitTaskUpdate(record);
+  void scheduleTask(record, goal);
+  return cloneRecord(record);
+}
+
 function assertReviewable(record: McpTaskRecord): void {
+  if (isArbitration(record)) throw new Error("任务正在等待决定，请补充说明、改派、跳过或终止。");
   if (record.status !== "IN_REVIEW" || activeControllers.has(record.taskId)) {
     throw new Error("仅待验收且已停止执行的任务可以通过或打回。");
   }
@@ -1011,11 +1255,12 @@ export async function rejectBlackboardTask(
   if (!record) return undefined;
   assertReviewable(record);
 
-  const baseRequirement = record.requirement?.trim() || record.title || "";
+  const baseRequirement = record.effectiveRequirement || record.requirement?.trim() || record.title || "";
   if (!baseRequirement) {
     throw new Error("该历史任务未保存原始需求正文，无法直接打回重做，请重新发布新任务。");
   }
 
+  resolveTaskProject(record);
   updateContractStatus(record.contract, "DISPUTED", { bumpRevision: true });
   const summary = settleRecordCredit(record, "rejected", feedback.trim().slice(0, 30));
 
@@ -1043,7 +1288,7 @@ export async function rejectBlackboardTask(
 
   const snapshot = cloneRecord(record);
   void ingestRejectedTaskLesson(snapshot, feedback.trim()).catch(() => {});
-  void runTaskInBackground(record, baseRequirement, feedback.trim());
+  void scheduleTask(record, baseRequirement, feedback.trim());
   return snapshot;
 }
 
@@ -1051,14 +1296,16 @@ export async function rerunBlackboardTask(taskId: string): Promise<McpTaskRecord
   ensureStoreLoaded();
   const record = taskStore.get(taskId);
   if (!record) return undefined;
+  if (isArbitration(record)) throw new Error("请先处理待决定事项");
   if (record.status === "QUEUED" || activeControllers.has(taskId)) {
     throw new Error("任务正在执行中，无法重复启动。");
   }
-  const baseRequirement = record.requirement?.trim() || record.title || "";
+  const baseRequirement = record.effectiveRequirement || record.requirement?.trim() || record.title || "";
   if (!baseRequirement) {
     throw new Error("该历史任务未保存原始需求正文，无法直接重跑。");
   }
 
+  resolveTaskProject(record);
   const now = nowIso();
   record.status = "QUEUED";
   record.currentStage = "queued";
@@ -1076,7 +1323,7 @@ export async function rerunBlackboardTask(taskId: string): Promise<McpTaskRecord
   await persistTask(record);
   emitTaskUpdate(record);
 
-  void runTaskInBackground(record, baseRequirement);
+  void scheduleTask(record, baseRequirement);
   return cloneRecord(record);
 }
 
@@ -1175,9 +1422,11 @@ export async function resumePausedInfraTasks(reason?: string): Promise<string[]>
     if (activeControllers.has(record.taskId)) continue;
     const count = record.autoResumeCount ?? 0;
     if (count >= 3) continue;
-    const baseReq = record.requirement?.trim() || record.title || "";
+    const baseReq = record.effectiveRequirement || record.requirement?.trim() || record.title || "";
     if (!baseReq) continue;
 
+    record.status = "QUEUED";
+    record.currentStage = "queued";
     record.autoResumeCount = count + 1;
     record.pausedReason = undefined;
     record.error = undefined;
@@ -1192,7 +1441,7 @@ export async function resumePausedInfraTasks(reason?: string): Promise<string[]>
     await persistTask(record);
     emitTaskUpdate(record);
     resumedIds.push(record.taskId);
-    void runTaskInBackground(record, baseReq);
+    void scheduleTask(record, baseReq);
   }
   return resumedIds;
 }
