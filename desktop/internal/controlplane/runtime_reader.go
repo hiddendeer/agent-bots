@@ -75,36 +75,89 @@ func (r *RuntimeReader) readJSONFile(rel string, dst any) bool {
 	return json.Unmarshal(raw, dst) == nil
 }
 
+func localProjectPath(root string) bool {
+	return filepath.IsAbs(root) && len(filepath.VolumeName(root)) <= 2 && !strings.ContainsRune(root, 0)
+}
+
+func projectPath(project map[string]any) string {
+	root, _ := project["rootPath"].(string)
+	if strings.TrimSpace(root) == "" {
+		root, _ = project["cwd"].(string)
+	}
+	return root
+}
+
+func validProjectDirectory(root string) bool {
+	if !localProjectPath(root) {
+		return false
+	}
+	dir, err := filepath.EvalSymlinks(root)
+	if err != nil || !strings.EqualFold(dir, filepath.Clean(root)) {
+		return false
+	}
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir()
+}
+
 func (r *RuntimeReader) projectDirectory(id string) (string, error) {
-	var records []struct{ ID, RootPath string }
+	var records []map[string]any
 	if r.readJSONFile("projects.json", &records) {
 		for _, p := range records {
-			if p.ID != id || !filepath.IsAbs(p.RootPath) || len(filepath.VolumeName(p.RootPath)) > 2 {
-				continue
+			if p["id"] == id && validProjectDirectory(projectPath(p)) {
+				return filepath.Clean(projectPath(p)), nil
 			}
-			dir, err := filepath.EvalSymlinks(p.RootPath)
-			if err != nil || !strings.EqualFold(dir, filepath.Clean(p.RootPath)) {
-				break
-			}
-			if info, err := os.Stat(dir); err == nil && info.IsDir() {
-				return dir, nil
-			}
-			break
 		}
 	}
 	return "", errors.New("项目未关联或目录已变化，请重新选择项目")
 }
 
+// Mirror project-store.ts on the cold path. The maps belong to this read only.
 func (r *RuntimeReader) Projects() []map[string]any {
 	var records []map[string]any
 	if !r.readJSONFile("projects.json", &records) || records == nil {
 		return []map[string]any{}
 	}
 	for _, project := range records {
-		if root, ok := project["rootPath"].(string); ok {
-			entries, _ := os.ReadDir(root)
-			project["isEmpty"] = len(entries) == 0 || (len(entries) == 1 && entries[0].Name() == ".git")
+		root := projectPath(project)
+		project["rootPath"] = root
+		if name, _ := project["name"].(string); name == "" {
+			project["name"] = "未命名项目"
+			if root != "" {
+				project["name"] = filepath.Base(root)
+			}
 		}
+		if project["git"] == nil {
+			branch, _ := project["branch"].(string)
+			repo, _ := project["repo"].(string)
+			project["git"] = map[string]any{"isGitRepo": branch != "" || repo != "", "branch": branch}
+		}
+		if project["ownerName"] == nil {
+			project["ownerName"] = project["owner"]
+		}
+		if project["leadBotId"] == nil {
+			project["leadBotId"] = project["lead"]
+		}
+		members, ok := project["members"].([]any)
+		if !ok {
+			project["members"] = []any{}
+		}
+		for _, item := range members {
+			if m, ok := item.(map[string]any); ok {
+				if m["permission"] != "read-write" {
+					m["permission"] = "read-only"
+				}
+				if m["roleInProject"] == nil {
+					m["roleInProject"] = m["duty"]
+				}
+			}
+		}
+		if validProjectDirectory(root) {
+			if entries, err := os.ReadDir(root); err == nil {
+				project["isEmpty"] = len(entries) == 0 || (len(entries) == 1 && entries[0].Name() == ".git")
+				continue
+			}
+		}
+		project["isEmpty"], project["directoryUnavailable"] = true, true
 	}
 	return records
 }
@@ -119,7 +172,7 @@ func attachProject(task map[string]any, records []map[string]any) {
 	}
 	for _, p := range records {
 		root, _ := p["rootPath"].(string)
-		if root != "" && strings.EqualFold(filepath.Clean(dir), filepath.Clean(root)) {
+		if localProjectPath(root) && strings.EqualFold(filepath.Clean(dir), filepath.Clean(root)) {
 			task["projectId"] = p["id"]
 			return
 		}

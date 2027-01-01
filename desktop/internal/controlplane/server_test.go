@@ -127,6 +127,53 @@ func TestProjectSnapshotAndPickerAuth(t *testing.T) {
 	}
 }
 
+func TestLegacyProjectsReadOnly(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".runtime")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "projects.json")
+	raw, err := json.Marshal([]map[string]any{
+		{"id": "previous", "cwd": root, "branch": "main", "owner": "manager", "members": []any{
+			map[string]any{"botId": "b", "duty": "review"},
+		}},
+		{"id": "modern", "rootPath": dir, "cwd": root, "members": []any{
+			map[string]any{"botId": "b", "permission": "read-write"},
+		}},
+		{"id": "missing"}, {"id": "relative", "cwd": "."}, {"id": "offline", "cwd": filepath.Join(root, "offline")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader := NewRuntimeReader(root)
+	projects := reader.Projects()
+	if len(projects) != 5 || projects[0]["rootPath"] != root || projects[1]["rootPath"] != dir ||
+		projects[0]["git"].(map[string]any)["branch"] != "main" || projects[0]["ownerName"] != "manager" {
+		t.Fatalf("wrong project projection: %v", projects)
+	}
+	for i, permission := range []string{"read-only", "read-write"} {
+		member := projects[i]["members"].([]any)[0].(map[string]any)
+		if member["permission"] != permission {
+			t.Fatal("unexpected permission", member)
+		}
+	}
+	if got, err := reader.projectDirectory("previous"); err != nil || got != root {
+		t.Fatalf("legacy path: %s %v", got, err)
+	}
+	for _, p := range projects[2:] {
+		if _, err := reader.projectDirectory(p["id"].(string)); err == nil || p["directoryUnavailable"] != true {
+			t.Fatal("unsafe path accepted", p)
+		}
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(raw) {
+		t.Fatal("reading must not migrate projects.json")
+	}
+}
+
 func TestOfficeRosterInitialization(t *testing.T) {
 	root := t.TempDir()
 	for _, mode := range []BackendMode{BackendGoHybrid, BackendGoOnly} {

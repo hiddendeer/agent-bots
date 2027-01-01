@@ -377,6 +377,7 @@ export function Create({
   const project = data.projects.find(p => p.id === projectId);
   async function save(f: FormData) {
     if (!project) throw Error("请先选择所属项目");
+    if (project.directoryUnavailable) throw Error("项目目录不可用，请检查原路径或重新关联项目");
     const result = await api<{ task: Task }>("tasks", {
       idempotencyKey,
       sourceLobby: draft.sourceLobby,
@@ -403,7 +404,8 @@ export function Create({
           <Select variant="field" ariaLabel="所属项目" value={projectId} disabled={!!draft.targetBotId}
             onChange={setProjectId} placeholder="请选择所属项目" options={data.projects.map(p => ({value:p.id,label:projectLabel(p, data.projects),title:p.rootPath}))} />
           <small>{project?.rootPath || "请选择项目，已跳过空目录和无可写同事的项目"}</small>
-          {project && !hasWriter(project, data.bots) && <div className="warning">暂无可执行编码的同事，请先加入可写同事。
+          {project?.directoryUnavailable ? <p className="warning">项目目录不可用，请检查原路径或重新关联项目。</p>
+            : project && !hasWriter(project, data.bots) && <div className="warning">暂无可执行编码的同事，请先加入可写同事。
             <button type="button" onClick={() => setEditing(true)}>编辑团队</button>
           </div>}
           {draft.targetBotId && <small>指定主责 · {data.bots.find(b => b.id === draft.targetBotId)?.name}</small>}

@@ -56,6 +56,38 @@ try {
       taskId, workspaceDir, status: "DONE", title: taskId, auditLog: [],
     }));
   }
+  const projectsFile = join(root, ".runtime", "projects.json");
+  const oldProject = {
+    id: "previous", name: "Previous", cwd: a, owner: "manager", lead: "bot-reviewer", branch: "main",
+    members: [{ botId: "bot-coder", duty: "review" }, { botId: "bot-reviewer", permission: "read-only" }],
+  };
+  const previous = JSON.stringify([oldProject, { id: "missing", name: "Missing" },
+    { id: "relative", cwd: "." }, { id: "offline", cwd: join(root, "offline") },
+    { id: "modern", rootPath: b, cwd: a, git: { isGitRepo: false }, members: [{ botId: "bot-coder", permission: "read-write" }] }]);
+  writeFileSync(projectsFile, previous);
+  const [old, missing, relative, offline, modern] = store.listProjects(true);
+  assert.equal(old.id, "previous");
+  assert.equal(old.rootPath, a);
+  assert.equal(old.git.branch, "main");
+  assert.equal(old.members[0].roleInProject, "review");
+  assert.equal(old.members[0].permission, "read-only");
+  assert.equal(store.requireProject(old.id).ownerName, "manager");
+  assert.equal(store.projectForPath(a)?.id, old.id);
+  assert.equal(store.projectForPath(root), undefined);
+  assert.equal(store.projectForPath(process.cwd()), undefined);
+  assert.equal(modern.rootPath, b);
+  assert.equal(modern.members[0].permission, "read-write");
+  for (const invalid of [missing, relative, offline]) {
+    assert(invalid.directoryUnavailable);
+    assert.throws(() => store.requireProject(invalid.id), /路径|目录/);
+  }
+  assert.equal(bots.scoreAndSelectBot({ project: old, role: "coder" }).chosen, null);
+  assert.equal((await store.addProject(a)).id, old.id);
+  assert.equal(readFileSync(projectsFile, "utf8"), previous);
+  store.changeProject(modern.id, { name: "updated" });
+  assert.deepEqual(JSON.parse(readFileSync(projectsFile, "utf8"))[0], oldProject);
+  writeFileSync(projectsFile, "[]");
+  console.log("PASS legacy and mixed project reads, safe permissions, offline paths and no migration");
   const [A, B, duplicate] = await Promise.all([store.addProject(a), store.addProject(b), store.addProject(a + "/.")]);
   assert.equal(A.id, duplicate.id);
   assert.equal(store.listProjects().length, 2);

@@ -18,6 +18,7 @@ export interface ProjectRecord {
   name: string;
   rootPath: string;
   isEmpty?: boolean;
+  directoryUnavailable?: boolean;
   git: { isGitRepo: boolean; repoRoot?: string; branch?: string; remoteUrl?: string };
   ownerName?: string;
   leadBotId?: string;
@@ -29,17 +30,52 @@ export interface ProjectRecord {
 
 const file = () => join(loadConfig().projectRoot, ".runtime", "projects.json");
 
-function isEmpty(rootPath: string) {
-  try { return !readdirSync(rootPath).some(name => name !== ".git"); }
-  catch { return true; }
-}
+// Reads support both schemas. Keep stored records separate so editing another
+// project never persists inferred permissions, paths or inspection results.
+type StoredProject = ProjectRecord & { cwd?: string; owner?: string; lead?: string; branch?: string; repo?: string };
 
-export function listProjects(inspectDirectories = false): ProjectRecord[] {
+function readStored(): StoredProject[] {
   const path = file();
   if (!existsSync(path)) return [];
   const records = JSON.parse(readFileSync(path, "utf8"));
   if (!Array.isArray(records)) throw new Error("项目存储格式异常，请检查 projects.json");
-  return inspectDirectories ? records.map(p => ({ ...p, isEmpty: isEmpty(p.rootPath) })) : records;
+  return records;
+}
+
+function localPath(path: string) {
+  return !!path && isAbsolute(path) && !path.includes("\0") &&
+    (process.platform !== "win32" || /^[a-z]:[\\/]/i.test(path));
+}
+
+function normalize(p: StoredProject): ProjectRecord {
+  const rootPath = p.rootPath?.trim() ? p.rootPath : p.cwd || "";
+  return {
+    ...p, rootPath, name: p.name || basename(rootPath) || "未命名项目",
+    git: p.git ?? { isGitRepo: !!(p.branch || p.repo), branch: p.branch },
+    ownerName: p.ownerName ?? p.owner,
+    leadBotId: p.leadBotId ?? p.lead,
+    members: (p.members ?? []).map((m: ProjectMember & { duty?: string }) => ({
+      ...m, roleInProject: m.roleInProject ?? m.duty,
+      permission: m.permission === "read-write" ? "read-write" : "read-only",
+    })),
+  };
+}
+
+export function listProjects(inspectDirectories = false): ProjectRecord[] {
+  const records = readStored().map(normalize);
+  if (inspectDirectories) {
+    for (const project of records) {
+      try {
+        const root = checkDirectory(project.rootPath);
+        if (comparisonKey(root) !== comparisonKey(resolve(project.rootPath))) throw new Error("项目目录已变化");
+        project.isEmpty = !readdirSync(root).some(name => name !== ".git");
+      } catch {
+        project.isEmpty = true;
+        project.directoryUnavailable = true;
+      }
+    }
+  }
+  return records;
 }
 
 // Commit synchronously after any asynchronous probe, so concurrent requests cannot lose updates.
@@ -66,8 +102,9 @@ export function pathKey(path: string): string {
 }
 
 export function projectForPath(path: string, records = listProjects()) {
+  if (!localPath(path)) return;
   const key = pathKey(path);
-  return records.find(p => pathKey(p.rootPath) === key);
+  return records.find(p => localPath(p.rootPath) && pathKey(p.rootPath) === key);
 }
 
 export function requireProject(id: string) {
@@ -78,8 +115,7 @@ export function requireProject(id: string) {
 }
 
 function checkDirectory(input: string): string {
-  if (!input || !isAbsolute(input) || input.includes("\0") ||
-      (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(input))) {
+  if (!localPath(input)) {
     throw new Error("请输入本机绝对目录路径");
   }
   try {
@@ -141,8 +177,8 @@ export async function addProject(input: string) {
   if (existing) return existing;
   const git = await probe(rootPath);
   if (comparisonKey(checkDirectory(rootPath)) !== comparisonKey(rootPath)) throw new Error("项目目录已变化");
-  const records = listProjects();
-  const duplicate = projectForPath(rootPath, records);
+  const records = readStored();
+  const duplicate = projectForPath(rootPath, records.map(normalize));
   if (duplicate) return duplicate;
   const now = new Date().toISOString();
   const project: ProjectRecord = {
@@ -183,7 +219,7 @@ function validateMembers(raw: unknown, previous: ProjectMember[]): ProjectMember
 }
 
 export function changeProject(id: string, patch: Record<string, unknown> | null) {
-  const records = listProjects();
+  const records = readStored();
   const project = records.find(p => p.id === id);
   if (!project) throw new Error("项目不存在");
   if (!patch) {
@@ -195,17 +231,18 @@ export function changeProject(id: string, patch: Record<string, unknown> | null)
     project.name = patch.name.trim();
   }
   if (typeof patch.ownerName === "string") project.ownerName = patch.ownerName.trim();
-  if (patch.members !== undefined) project.members = validateMembers(patch.members, project.members);
+  if (patch.members !== undefined) project.members = validateMembers(patch.members, project.members ?? []);
+  const members = project.members ?? [];
   if (patch.leadBotId !== undefined) {
     if (typeof patch.leadBotId !== "string" || (patch.leadBotId &&
-        !project.members.some(m => m.botId === patch.leadBotId && !m.reserve))) {
+        !members.some(m => m.botId === patch.leadBotId && !m.reserve))) {
       throw new Error("优先领队必须是项目常驻成员");
     }
     project.leadBotId = patch.leadBotId || undefined;
-  } else if (!project.members.some(m => m.botId === project.leadBotId && !m.reserve)) {
+  } else if (!members.some(m => m.botId === project.leadBotId && !m.reserve)) {
     project.leadBotId = undefined;
   }
   project.updatedAt = new Date().toISOString();
   save(records);
-  return project;
+  return normalize(project);
 }

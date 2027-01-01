@@ -1439,6 +1439,7 @@ export function Desk(props: Props) {
       text.trim() + (file ? "\n\n附件 " + file.name + "\n" + file.body : "");
     if (task && !projects.some(p => p.id === task.projectId)) { warn("历史任务未关联项目，请从左侧选择项目后派活"); return; }
     if (!project) { addProject(); return; }
+    if (project.directoryUnavailable) { warn("项目目录不可用，请检查原路径或重新关联项目"); return; }
     const body = {
       requirement, title: text.trim().split("\n")[0].slice(0, 48),
       mode: person ? "team-collab" : mode, targetBotId: person?.id,
@@ -2013,7 +2014,8 @@ export function Desk(props: Props) {
                     <h1>
                       向「{project?.name}」派发新目标
                     </h1>
-                    {project && !hasWriter(project, bots) && <p className="warning">暂无可执行编码的同事。请加入可写同事后再派发改码任务。
+                    {project?.directoryUnavailable ? <p className="warning">项目目录不可用，请检查原路径或重新关联项目。</p>
+                      : project && !hasWriter(project, bots) && <p className="warning">暂无可执行编码的同事。请加入可写同事后再派发改码任务。
                       <button type="button" className="d-link" disabled={readOnly} onClick={() => setEditing(project.id)}>编辑团队</button></p>}
                     {squadStatus && (
                       <p className="d-empty-status">{squadStatus.summary}</p>
@@ -2406,7 +2408,7 @@ export function Desk(props: Props) {
                           {projects.map(p => <option key={p.id} value={p.id}>{projectLabel(p, projects)}</option>)}
                         </select>
                         {officeProject ? <>
-                          <button className="office-qs-pill" onClick={() => selectProject(officeProject)}>派活</button>
+                          <button className="office-qs-pill" disabled={officeProject.directoryUnavailable} onClick={() => selectProject(officeProject)}>派活</button>
                           <button className="office-qs-pill" disabled={readOnly} onClick={() => setEditing(officeProject.id)}>编辑团队</button>
                         </> : !projects.length && <>
                           <button className="office-qs-pill" disabled={busy || readOnly} onClick={addProject}><FolderOpen/>关联本地项目</button>
@@ -2414,7 +2416,7 @@ export function Desk(props: Props) {
                         </>}
                         <button className="office-qs-pill" disabled={readOnly} onClick={() => setEnvSetupOpen(true)}>环境</button>
                       </div>
-                      <p className="office-guide">{officeProject
+                      <p className="office-guide">{officeProject?.directoryUnavailable ? "项目目录不可用，请检查原路径或重新关联项目。" : officeProject
                         ? "点击同事查看进展或向 TA 派活。切换项目可查看不同团队。"
                         : projects.length ? "选择一个项目进入团队办公室，或点击同事查看可派活的项目。"
                         : readOnly ? "切换到混合模式后可以关联本地项目和派活。"

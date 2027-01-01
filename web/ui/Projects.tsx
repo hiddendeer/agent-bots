@@ -217,18 +217,18 @@ export function ProjectPanel({ project, data, edit, select, selected, assign, hi
       {status.isDecision ? "去决策" : "查看任务"} · {status.taskText}</button> : <p>{status.taskText}</p>}
     {status.state === "work" && extractBotLiveSnippet(status) &&
       <p className="office-live-snippet">实时进展 · {extractBotLiveSnippet(status)}</p>}
-    <button className="d-rsec-cta" disabled={locked || !person.enabled} onClick={() => assign(person)}>向 TA 派活</button>
+    <button className="d-rsec-cta" disabled={locked || !person.enabled || project.directoryUnavailable} onClick={() => assign(person)}>向 TA 派活</button>
   </section>;
   const editLink = <button className="d-rsec-link" disabled={locked} onClick={edit}><Pencil size={12}/> 编辑</button>;
   return <>
     <section className="d-rsec p-overview">
       <div className="d-rsec-head">项目概览{editLink}</div>
       <strong>{project.name}</strong>
-      <button className="p-path" title="复制目录" onClick={() => void run(() => navigator.clipboard.writeText(project.rootPath), "已复制目录")}>
-        {project.rootPath} <Copy size={13}/>
+      <button className="p-path" disabled={!project.rootPath} title="复制目录" onClick={() => void run(() => navigator.clipboard.writeText(project.rootPath), "已复制目录")}>
+        {project.rootPath || "项目目录缺失"} <Copy size={13}/>
       </button>
-      <p>{project.git.isGitRepo ? "Git · " + (project.git.branch || "未检出分支") : "未关联 Git"}</p>
-      {project.git.remoteUrl && <p>{project.git.remoteUrl}</p>}
+      <p>{project.git?.isGitRepo ? "Git · " + (project.git.branch || "未检出分支") : "未关联 Git"}</p>
+      {project.git?.remoteUrl && <p>{project.git.remoteUrl}</p>}
       <p>负责人 · {project.ownerName || "未设置"}</p>
     </section>
     <section className="d-rsec">
