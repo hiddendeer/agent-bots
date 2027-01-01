@@ -853,6 +853,35 @@ function WalkerPerson({
   );
 }
 
+export function extractBotLiveSnippet(status: BotOfficeStatus): string {
+  const t = status.task;
+  if (!t) return "";
+  if (t.streamPreview?.trim()) {
+    const lines = t.streamPreview
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[#>*\-\s`]+/, "").trim())
+      .filter(Boolean);
+    const last = lines.at(-1);
+    if (last) return last.length > 72 ? last.slice(0, 72) + "…" : last;
+  }
+  const latestStep = t.steps?.at(-1);
+  if (latestStep?.title?.trim()) {
+    return latestStep.title.trim();
+  }
+  return "";
+}
+
+export function botPermissionInfo(bot: Bot): {
+  writable: boolean;
+  label: string;
+} {
+  const hasEdit = bot.tools.some((t) => t === "edit" || t === "write");
+  const hasBash = bot.tools.some((t) => t === "bash");
+  if (hasEdit) return { writable: true, label: "可改代码" };
+  if (hasBash) return { writable: true, label: "可跑检查命令" };
+  return { writable: false, label: "只读 · 不改代码" };
+}
+
 export function OfficeView({
   bots,
   tasks,
@@ -864,9 +893,11 @@ export function OfficeView({
   selectedBotId?: string;
   onSelectBot?: (botId: string) => void;
 }) {
-  const floors = deriveOfficeFloors(bots);
+  // 办公室只显示已启用同事（已停用同事可在卡片视图重新启用）
+  const activeBots = bots.filter((b) => b.enabled);
+  const floors = deriveOfficeFloors(activeBots);
   const statusMap = new Map<string, BotOfficeStatus>(
-    bots.map((b) => [b.id, resolveBotOfficeStatus(b, tasks)]),
+    activeBots.map((b) => [b.id, resolveBotOfficeStatus(b, tasks)]),
   );
 
   return (

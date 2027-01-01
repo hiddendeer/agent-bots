@@ -22,6 +22,7 @@ import {
 } from "../blackboard/bot-store.ts";
 import { getBotRegistry } from "../blackboard/registry.ts";
 import { loadConfig } from "../config/env.ts";
+import { detectEngines } from "../engine/acp-engines.ts";
 import { probeAcpAgent } from "../engine/acp-runner.ts";
 import {
   getSystemHealthSnapshot,
@@ -574,6 +575,10 @@ async function handleApiRequest(
   }
 
   // ===== ACP 预设与连通性探测 API =====
+  if (pathname === "/api/acp/engines" && method === "GET") {
+    writeJson(res, 200, { engines: await detectEngines() });
+    return true;
+  }
   if (pathname === "/api/acp/presets" && method === "GET") {
     writeJson(res, 200, { presets: ACP_PRESETS });
     return true;
@@ -588,7 +593,7 @@ async function handleApiRequest(
         return true;
       }
       const cfg = loadConfig();
-      const result = await probeAcpAgent(backend, cfg.projectRoot, 15_000);
+      const result = await probeAcpAgent(backend, cfg.projectRoot);
       writeJson(res, result.ok ? 200 : 400, result);
     } catch (err) {
       writeJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });

@@ -31,6 +31,7 @@ import {
   Layers,
   ListChecks,
   LoaderCircle,
+  MessageSquare,
   Mic,
   PanelLeft,
   PanelRight,
@@ -66,7 +67,12 @@ import { PRESET_AVATAR_MAP, resolveBotAvatarUrl } from "./avatars";
 import { Board } from "./Tasks";
 import { MainChat } from "./Lobby";
 import { BotForm, Market, Memory, roles as botRoleLabels, Stream, Team } from "./Resources";
-import { resolveBotOfficeStatus } from "./OfficeView";
+import {
+  botPermissionInfo,
+  extractBotLiveSnippet,
+  resolveBotOfficeStatus,
+} from "./OfficeView";
+import { EnvSetupModal } from "./EnvSetupModal";
 import {
   PROJECT_REPOS_KEY,
   SQUAD_PROJECTS_KEY,
@@ -272,9 +278,9 @@ function ActivityRow({
   );
 }
 const examples = [
-  ["prd-review", "评审需求，列出风险和验收标准"],
+  ["prd-review", "评审一份需求文档：列出风险、缺口与可验收标准"],
+  ["code-and-verify", "修完一个 Bug：说明现象、复现步骤与预期结果，并独立验收"],
   ["rd-pipeline", "把需求拆成开发任务和测试用例"],
-  ["review", "审查当前项目的改动，标出潜在问题"],
 ] as const;
 
 type CmdEntry = {
@@ -335,7 +341,9 @@ function Thread({
         );
         setFeedback(undefined);
       },
-      reject ? "已提交修改意见" : "验收通过",
+      reject
+        ? "已打回重做 · 已记下本次教训，下次同类任务自动带上"
+        : "验收通过 · 已为对应同事沉淀本次成功经验",
     );
 
   return (
@@ -530,6 +538,7 @@ function Thread({
       )}
 
       {(t.mode === "rd-pipeline" ||
+        t.mode === "code-and-verify" ||
         !!t.teamMessages?.length ||
         (t.streamPreview && t.status === "RUNNING")) && (
         <section className="d-task-timeline" aria-label="进展与产出">
@@ -545,6 +554,57 @@ function Thread({
                   {i + 1}　{s}
                 </span>
               ))}
+            </div>
+          )}
+          {t.mode === "code-and-verify" && (
+            <div className="d-steps">
+              {["编码实现", "独立验收"].map((s, i) => (
+                <span
+                  key={s}
+                  className={[t.workSummary, t.verifyFeedback][i] ? "complete" : ""}
+                >
+                  {i + 1}　{s}
+                </span>
+              ))}
+            </div>
+          )}
+          {!!t.teamMessages?.length && (
+            <div className="handoff-chain" aria-label="接力交接记录">
+              <div className="handoff-chain-title">
+                交接记录（{t.teamMessages.length} 次 · 上下文自动延续）
+              </div>
+              <div className="handoff-chain-list">
+                {t.teamMessages.map((m, i) => {
+                  const targetName = m.toBotId
+                    ? botName(m.toBotId)
+                    : m.action === "complete"
+                      ? "交付待验收"
+                      : m.action === "escalate"
+                        ? "等你决策"
+                        : "";
+                  const actionTag =
+                    m.action === "complete"
+                      ? "收口交付"
+                      : m.action === "escalate"
+                        ? "申请决策"
+                        : "交接";
+                  return (
+                    <div key={`ho-${i}`} className="handoff-chain-row">
+                      <span className="handoff-from">{m.fromBotName}</span>
+                      <span className="handoff-arrow" aria-hidden="true">→</span>
+                      <span className="handoff-to">{targetName || "下一环节"}</span>
+                      <span className={`handoff-tag ${m.action || "handoff"}`}>
+                        {actionTag}
+                      </span>
+                      {m.message && (
+                        <span className="handoff-msg" title={m.message}>
+                          {m.message}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
           {t.teamMessages?.map((m, i) => {
@@ -667,7 +727,9 @@ function ApprovalQueue({
           return next;
         });
       },
-      reject ? "已提交修改意见" : "验收通过",
+      reject
+        ? "已打回重做 · 已记下本次教训，下次同类任务自动带上"
+        : "验收通过 · 已为对应同事沉淀本次成功经验",
     );
   }
 
@@ -988,6 +1050,7 @@ export function Desk(props: Props) {
     nonce: number;
   }>();
   const [botCreateOpen, setBotCreateOpen] = useState(false);
+  const [envSetupOpen, setEnvSetupOpen] = useState(false);
 
   const [leftWidth, setLeftWidth] = useState<number>(loadLeftWidth);
   const [draggingLeft, setDraggingLeft] = useState(false);
@@ -1659,6 +1722,39 @@ export function Desk(props: Props) {
     } catch {}
   }
 
+  function applyProjectDirToAllSquads(dir: string) {
+    const trimmed = dir.trim();
+    if (!trimmed) return;
+    const next = { ...squadProjects };
+    for (const s of squads) next[s.id] = trimmed;
+    setSquadProjects(next);
+    saveRecord(SQUAD_PROJECTS_KEY, next);
+  }
+
+  function startQuickScenario(scenario: "prd-review" | "code-and-verify") {
+    const targetDir =
+      squadProjects[activeSquad?.id || ""] ||
+      data.overview?.service?.projectRoot ||
+      "";
+    if (scenario === "prd-review") {
+      create({
+        title: "PRD 需求文档评审",
+        mode: "prd-review",
+        requirement:
+          "请评审以下需求文档，重点输出：\n1. 业务闭环与逻辑缺口\n2. 边界异常与风险点\n3. 可验收 Checklist\n\n（请粘贴需求内容或填写文档路径）",
+        cwd: targetDir || undefined,
+      });
+    } else {
+      create({
+        title: "修复 Bug 并独立验收",
+        mode: "code-and-verify",
+        requirement:
+          "Bug 现象：\n复现步骤：\n预期结果：\n\n请定位原因完成最小修复，并由独立验收同事核对验证结果。",
+        cwd: targetDir || undefined,
+      });
+    }
+  }
+
   function assignBotTask(targetBot: Data["bots"][number]) {
     const targetSquad =
       squads.find((s) => s.members.some((m) => m.id === targetBot.id)) ||
@@ -1734,13 +1830,14 @@ export function Desk(props: Props) {
         <div className="d-lobby-avatar-wrap">
           <button
             type="button"
-            className={
-              "d-lobby-avatar" + (isDesk && centerMode === "chat" ? " active" : "")
-            }
-            aria-label="主聊天"
-            aria-current={isDesk && centerMode === "chat" ? "page" : undefined}
-            title="主聊天"
-            onClick={() => openMainChat()}
+            className={"d-lobby-avatar" + (view === "team" ? " active" : "")}
+            aria-label="AI 同事办公室"
+            aria-current={view === "team" ? "page" : undefined}
+            title="AI 同事（办公室视图）"
+            onClick={() => {
+              show("");
+              navigate("team");
+            }}
           >
             <FaceAvatarImg
               src={PRESET_AVATAR_MAP["avatar-09"]}
@@ -1759,6 +1856,23 @@ export function Desk(props: Props) {
           新建任务
         </button>
         <div className="d-scroll">
+          <a
+            href="#team"
+            className={view === "team" ? "on" : ""}
+            aria-current={view === "team" ? "page" : undefined}
+            title={`已启用 ${enabled.length} / 共 ${bots.length} 位同事`}
+            onClick={(e) => {
+              e.preventDefault();
+              show("");
+              navigate("team");
+            }}
+          >
+            <UserRound />
+            AI 同事
+            {data.ready && enabled.length > 0 && (
+              <i className="d-squad-count">{enabled.length}人</i>
+            )}
+          </a>
           <a
             href="#tasks"
             className={view === "tasks" ? "on" : ""}
@@ -1876,24 +1990,7 @@ export function Desk(props: Props) {
           ) : (
             <p className="d-exec-empty-line">当前无运行中任务</p>
           )}
-          <h4>团队资产</h4>
-          <a
-            href="#team"
-            className={view === "team" ? "on" : ""}
-            aria-current={view === "team" ? "page" : undefined}
-            title={`已启用 ${enabled.length} / 共 ${bots.length} 位同事`}
-            onClick={(e) => {
-              e.preventDefault();
-              show("");
-              navigate("team");
-            }}
-          >
-            <UserRound />
-            AI 同事
-            {data.ready && enabled.length > 0 && (
-              <i className="d-squad-count">{enabled.length}人</i>
-            )}
-          </a>
+          <h4>知识沉淀</h4>
           <a
             href="#memory"
             className={view === "memory" ? "on" : ""}
@@ -1908,40 +2005,67 @@ export function Desk(props: Props) {
             团队记忆
             {memoryCount > 0 && <i>{memoryCount}</i>}
           </a>
-          <a
-            href="#market"
-            className={view === "market" ? "on" : ""}
-            aria-current={view === "market" ? "page" : undefined}
-            onClick={(e) => {
-              e.preventDefault();
-              show("");
-              navigate("market");
-            }}
+          <details
+            className="d-group d-phase2"
+            open={
+              (isDesk && centerMode === "chat") ||
+              view === "market" ||
+              view === "stream"
+            }
           >
-            <Store />
-            同事市场
-            {marketAttentionCount > 0 && (
-              <i
-                className="d-badge-warn"
-                title={`可更新 ${marketUpdates} · 待审提案 ${marketPendingPrs}`}
+            <summary title="二阶段能力：大厅闲聊、同事市场、执行动态">
+              <Ellipsis />
+              更多（二阶段）
+              <ChevronRight className="d-group-arrow" />
+            </summary>
+            <div className="d-group-list">
+              <button
+                type="button"
+                className={isDesk && centerMode === "chat" ? "on" : ""}
+                aria-current={
+                  isDesk && centerMode === "chat" ? "page" : undefined
+                }
+                onClick={() => openMainChat()}
               >
-                {marketAttentionCount}
-              </i>
-            )}
-          </a>
-          <a
-            href="#stream"
-            className={view === "stream" ? "on" : ""}
-            aria-current={view === "stream" ? "page" : undefined}
-            onClick={(e) => {
-              e.preventDefault();
-              show("");
-              navigate("stream");
-            }}
-          >
-            <Activity />
-            执行动态
-          </a>
+                <MessageSquare />
+                大厅闲聊
+              </button>
+              <a
+                href="#market"
+                className={view === "market" ? "on" : ""}
+                aria-current={view === "market" ? "page" : undefined}
+                onClick={(e) => {
+                  e.preventDefault();
+                  show("");
+                  navigate("market");
+                }}
+              >
+                <Store />
+                同事市场
+                {marketAttentionCount > 0 && (
+                  <i
+                    className="d-badge-warn"
+                    title={`可更新 ${marketUpdates} · 待审提案 ${marketPendingPrs}`}
+                  >
+                    {marketAttentionCount}
+                  </i>
+                )}
+              </a>
+              <a
+                href="#stream"
+                className={view === "stream" ? "on" : ""}
+                aria-current={view === "stream" ? "page" : undefined}
+                onClick={(e) => {
+                  e.preventDefault();
+                  show("");
+                  navigate("stream");
+                }}
+              >
+                <Activity />
+                执行动态
+              </a>
+            </div>
+          </details>
         </div>
         <button
           type="button"
@@ -2464,6 +2588,8 @@ export function Desk(props: Props) {
                         onViewModeChange={handleTeamViewMode}
                         selectedBotId={selectedOfficeBotId}
                         onSelectBot={handleSelectOfficeBot}
+                        onOpenEnvSetup={() => setEnvSetupOpen(true)}
+                        onQuickStart={readOnly ? undefined : startQuickScenario}
                       />
                     )}
                     {view === "memory" && <Memory {...subCommon} />}
@@ -2845,6 +2971,28 @@ export function Desk(props: Props) {
                       </span>
                     )}
                   </div>
+                  <div className="office-detail-row">
+                    <span className="office-detail-label">权限边界</span>
+                    <span
+                      className={
+                        "office-perm-badge " +
+                        (botPermissionInfo(selectedOfficeBot).writable
+                          ? "rw"
+                          : "ro")
+                      }
+                    >
+                      {botPermissionInfo(selectedOfficeBot).label}
+                    </span>
+                  </div>
+                  {selectedOfficeStatus.state === "work" &&
+                    extractBotLiveSnippet(selectedOfficeStatus) && (
+                      <div className="office-detail-row">
+                        <span className="office-detail-label">实时进展</span>
+                        <span className="office-live-snippet">
+                          {extractBotLiveSnippet(selectedOfficeStatus)}
+                        </span>
+                      </div>
+                    )}
                   <div className="office-detail-row">
                     <span className="office-detail-label">信用</span>
                     <span className="office-detail-value">
@@ -3602,6 +3750,18 @@ export function Desk(props: Props) {
           data={data}
           run={run}
           busy={busy}
+        />
+      )}
+
+      {envSetupOpen && (
+        <EnvSetupModal
+          data={data}
+          currentProjectDir={currentProjectDir}
+          busy={busy}
+          readOnly={readOnly}
+          run={run}
+          onSaveProjectDir={applyProjectDirToAllSquads}
+          close={() => setEnvSetupOpen(false)}
         />
       )}
 

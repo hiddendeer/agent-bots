@@ -144,6 +144,57 @@ export async function api<T = unknown>(
   await checkResponse(res);
   return res.json();
 }
+export interface DetectedEngine {
+  id: string;
+  command: string;
+  args: string[];
+  source: "local" | "cache" | "cli" | "download" | "missing" | "builtin";
+  available: boolean;
+  version?: string;
+}
+
+export function engineStatus(e: DetectedEngine) {
+  const version = e.version ? " " + e.version : "";
+  switch (e.source) {
+    case "builtin": return e.available ? "API 已配置" : "API 未配置";
+    case "local": return "本机已安装" + version;
+    case "cache": return "已缓存" + version;
+    case "cli": return e.available ? "已安装 CLI · 需适配器" : "已安装 CLI · 缺少 npx";
+    case "download": return "可按需下载";
+    case "missing": return e.command === "npx" ? "缺少 npx" : "未检测到";
+  }
+}
+
+export function useEngineDetection(enabled: boolean) {
+  const [engines, setEngines] = useState<DetectedEngine[]>([]);
+  const [checking, setChecking] = useState(enabled);
+  const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    setChecking(true);
+    setError("");
+    fetch("/api/acp/engines", { signal: controller.signal, cache: "no-store" })
+      .then(async res => {
+        await checkResponse(res);
+        const result = await res.json();
+        if (!controller.signal.aborted) setEngines(result.engines);
+      })
+      .catch(e => {
+        if (!controller.signal.aborted) {
+          setEngines([]);
+          setError(e.message || "检测失败");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setChecking(false);
+      });
+    return () => controller.abort();
+  }, [enabled, attempt]);
+  return { engines, checking, error, refresh: () => retry(n => n + 1) };
+}
+
 interface Store {
   backendMode?: string;
   overview?: {

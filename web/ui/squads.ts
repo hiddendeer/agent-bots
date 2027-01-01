@@ -205,6 +205,7 @@ export function taskShortStatus(t: Task): string {
 
 const ACP_PRESET_LABELS: Record<string, string> = {
   "codex-acp": "Codex CLI",
+  "agy-acp": "Antigravity",
   "claude-acp": "Claude Code",
   gemini: "Gemini CLI",
   opencode: "OpenCode",

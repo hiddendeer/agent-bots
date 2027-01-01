@@ -16,10 +16,10 @@ const subviews: Exclude<View, "desk">[] = [
 ];
 const readView = (): View => {
   const hash = location.hash.slice(1);
-  if (hash === "lobby") return "desk";
+  if (hash === "lobby" || hash === "desk") return "desk";
   return subviews.includes(hash as Exclude<View, "desk">)
     ? (hash as Exclude<View, "desk">)
-    : "desk";
+    : "team";
 };
 
 function App() {

@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { resolveAcpLaunch } from "./acp-engines.ts";
 import { readFile } from "node:fs/promises";
 import type { BotBackendConfig } from "../blackboard/bot-store.ts";
 import { loadConfig } from "../config/env.ts";
@@ -68,10 +69,10 @@ function resolveSpawnSpec(command: string, args: string[]): { cmd: string; args:
   if (trimmed === "node") {
     return { cmd: process.execPath, args };
   }
-  if (process.platform === "win32" && /^(npx|npm|pnpm|yarn|gemini|codex|claude)$/i.test(trimmed)) {
+  if (process.platform === "win32" && (/^(npx|npm|pnpm|yarn|gemini|codex|claude)$/i.test(trimmed) || /\.(cmd|bat)$/i.test(trimmed))) {
     return {
       cmd: process.env.ComSpec || "cmd.exe",
-      args: ["/d", "/s", "/c", trimmed, ...args],
+      args: ["/d", "/c", trimmed, ...args],
     };
   }
   return { cmd: trimmed, args };
@@ -314,19 +315,25 @@ class AcpStdioClient {
 export async function probeAcpAgent(
   backend: BotBackendConfig,
   fallbackCwd: string,
-  timeoutMs = 15_000,
+  timeoutMs?: number,
 ): Promise<AcpProbeResult> {
   const startedAt = Date.now();
-  const command = backend.command?.trim();
+  let launch;
+  try {
+    launch = resolveAcpLaunch(backend);
+  } catch (err) {
+    return { ok: false, durationMs: Date.now() - startedAt, error: (err as Error).message };
+  }
+  const { command } = launch;
   if (!command) {
     return { ok: false, durationMs: Date.now() - startedAt, error: "请先填写 ACP 启动命令（如 node、npx 或 CLI 名称）" };
   }
   const cwd = backend.cwd?.trim() || fallbackCwd;
   const client = new AcpStdioClient(
     command,
-    backend.args ?? [],
+    launch.args,
     cwd,
-    backend.env,
+    launch.env,
     () => {},
   );
 
@@ -341,7 +348,7 @@ export async function probeAcpAgent(
         },
         clientInfo: { name: "pi-blackboard-workbench", version: "0.7.0" },
       },
-      timeoutMs,
+      timeoutMs ?? launch.timeout,
     );
     const agentInfo = (res.agentInfo ?? {}) as { name?: unknown; version?: unknown };
     return {
@@ -372,7 +379,8 @@ export async function runAcpTask(
 ): Promise<PiRunResult> {
   const cfg = loadConfig();
   const startedAt = Date.now();
-  const command = req.backend.command?.trim();
+  const launch = resolveAcpLaunch(req.backend);
+  const { command } = launch;
   if (!command) {
     throw new Error(`Bot "${req.botId}" 使用 acp-stdio 引擎，但未配置启动命令。`);
   }
@@ -391,9 +399,9 @@ export async function runAcpTask(
 
   const client = new AcpStdioClient(
     command,
-    req.backend.args ?? [],
+    launch.args,
     cwd,
-    req.backend.env,
+    launch.env,
     (method, params) => {
       if (method !== "session/update") return;
       const update = (params.update ?? params) as Record<string, unknown>;
@@ -472,7 +480,7 @@ export async function runAcpTask(
         },
         clientInfo: { name: "pi-blackboard-workbench", version: "0.7.0" },
       },
-      20_000,
+      launch.timeout,
     );
 
     const sessionRes = await client.request(

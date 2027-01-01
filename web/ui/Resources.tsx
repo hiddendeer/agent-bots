@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Plus, Pin, Activity } from "lucide-react";
+import { Plus, Pin, Activity, SlidersHorizontal, FileSearch, Bug } from "lucide-react";
 import {
+  engineStatus,
+  useEngineDetection,
   type Data,
   type Bot,
   type Run,
@@ -74,6 +76,13 @@ const DEFAULT_ACP_PRESETS = [
     note: "官方 ACP 适配器，需提前完成 Codex CLI 登录",
   },
   {
+    id: "agy-acp",
+    label: "Antigravity",
+    command: "agy",
+    args: ["acp"],
+    note: "需本机已安装并登录 Antigravity CLI（agy acp）",
+  },
+  {
     id: "claude-acp",
     label: "Claude Code",
     command: "npx",
@@ -98,7 +107,7 @@ const DEFAULT_ACP_PRESETS = [
     id: "pi-acp",
     label: "Pi CLI",
     command: "npx",
-    args: ["--package=pi-acp@^0.0.36", "--", "pi-acp"],
+    args: ["-y", "--package=pi-acp@^0.0.36", "--", "pi-acp"],
     note: "需本机已安装 pi CLI",
   },
   {
@@ -119,6 +128,7 @@ const DEFAULT_ACP_PRESETS = [
 
 const ACP_SHORT_LABELS: Record<string, string> = {
   "codex-acp": "Codex CLI",
+  "agy-acp": "Antigravity",
   "claude-acp": "Claude Code",
   gemini: "Gemini CLI",
   opencode: "OpenCode",
@@ -352,6 +362,11 @@ export function BotForm({
   const [acpCwd, setAcpCwd] = useState<string>(b?.backend?.cwd || "");
   const [remoteUrl, setRemoteUrl] = useState<string>(b?.backend?.remoteUrl || "");
   const spec = presetList.find((p) => p.id === preset);
+  const { engines } = useEngineDetection(engine === "acp-stdio");
+  const detected = engines.find(e => e.id === preset);
+  const auto = detected && acpCommand === spec?.command && acpArgs === spec.args.join(" ");
+  const launchCommand = auto ? detected.command : acpCommand;
+  const launchArgs = auto ? detected.args.join(" ") : acpArgs;
 
   function selectAcpPreset(nextId: string) {
     setPreset(nextId);
@@ -426,8 +441,8 @@ export function BotForm({
       ? {
           type: engine,
           preset,
-          command: acpCommand.trim(),
-          args: acpArgs.trim().split(/\s+/).filter(Boolean),
+          command: launchCommand.trim(),
+          args: launchArgs.trim().split(/\s+/).filter(Boolean),
           cwd: acpCwd.trim(),
           permissionMode: "auto_approve",
         }
@@ -569,7 +584,9 @@ export function BotForm({
               </div>
               <div className="acp-meta-row">
                 <small className="acp-note">
+                  {detected && engineStatus(detected) + " · "}
                   {spec?.note || "通过本地 CLI 以 ACP stdio 模式执行"}
+                  {launchCommand === "npx" && "。首次下载最多等待 120 秒。"}
                 </small>
                 <button
                   type="button"
@@ -580,7 +597,7 @@ export function BotForm({
                       () =>
                         api("acp/probe", {
                           ...backend(),
-                          args: acpArgs.trim(),
+                          args: launchArgs.trim(),
                         }),
                       "连接成功",
                     );
@@ -602,8 +619,8 @@ export function BotForm({
                       type="text"
                       name="command"
                       placeholder="例如：npx 或 gemini"
-                      value={acpCommand}
-                      onChange={(e) => setAcpCommand(e.target.value)}
+                      value={launchCommand}
+                      onChange={(e) => { setAcpCommand(e.target.value); setAcpArgs(launchArgs); }}
                     />
                   </label>
                   <label>
@@ -612,8 +629,8 @@ export function BotForm({
                       type="text"
                       name="args"
                       placeholder="空格分隔"
-                      value={acpArgs}
-                      onChange={(e) => setAcpArgs(e.target.value)}
+                      value={launchArgs}
+                      onChange={(e) => { setAcpArgs(e.target.value); setAcpCommand(launchCommand); }}
                     />
                   </label>
                   <label>
@@ -952,11 +969,15 @@ export function Team({
   onViewModeChange,
   selectedBotId,
   onSelectBot,
+  onOpenEnvSetup,
+  onQuickStart,
 }: Props & {
   viewMode?: "office" | "cards";
   onViewModeChange?: (mode: "office" | "cards") => void;
   selectedBotId?: string;
   onSelectBot?: (botId: string) => void;
+  onOpenEnvSetup?: () => void;
+  onQuickStart?: (mode: "prd-review" | "code-and-verify") => void;
 }) {
   const [edit, set] = useState<Bot | null>();
   const [detail, setDetail] = useState<Bot | null>();
@@ -985,10 +1006,15 @@ export function Team({
   const bots = data.bots.filter((b) =>
     match(query, b.name, b.id, b.tags, b.description),
   );
+  const officeBots = bots.filter((b) => b.enabled);
   const runningTasks = data.tasks.filter((t) => t.status === "RUNNING");
   const enabledCount = data.bots.filter((b) => b.enabled).length;
-  const acpCount = data.bots.filter((b) => b.backend?.type === "acp-stdio").length;
-  const officeStatuses = data.bots.map((b) => resolveBotOfficeStatus(b, data.tasks));
+  const acpCount = data.bots.filter(
+    (b) => b.enabled && b.backend?.type === "acp-stdio",
+  ).length;
+  const officeStatuses = data.bots
+    .filter((b) => b.enabled)
+    .map((b) => resolveBotOfficeStatus(b, data.tasks));
   const workingCount = officeStatuses.filter((s) => s.state === "work").length;
   const waitingCount = officeStatuses.filter((s) => s.state === "wait").length;
   return (
@@ -998,7 +1024,8 @@ export function Team({
           <h1>AI 同事</h1>
           {viewMode === "office" ? (
             <p className="team-subhead">
-              共 {data.bots.length} 位同事 · 点人物查看详情 / 派活
+              {enabledCount} 位在岗
+              {acpCount > 0 ? ` · ${acpCount} 位本地 ACP` : " · 内置引擎"} · 点人物查看详情 / 派活
               <span className="office-legend" aria-label="状态图例">
                 <span className="office-legend-item">
                   <i className="office-legend-dot work" />
@@ -1047,13 +1074,57 @@ export function Team({
               卡片视图
             </button>
           </div>
-          <Action primary icon={<Plus size={16} />} onClick={() => set(null)}>
-            添加同事
+          {onOpenEnvSetup && (
+            <Action
+              icon={<SlidersHorizontal size={14} />}
+              onClick={onOpenEnvSetup}
+            >
+              环境
+            </Action>
+          )}
+          <Action primary icon={<Plus size={15} />} onClick={() => set(null)}>
+            添加
           </Action>
         </div>
       </div>
+      {viewMode === "office" && (onQuickStart || (onOpenEnvSetup && acpCount === 0)) && (
+        <div className="office-quickstart-bar" aria-label="快速开跑">
+          {onOpenEnvSetup && acpCount === 0 && (
+            <button
+              type="button"
+              className="office-qs-pill env"
+              onClick={onOpenEnvSetup}
+            >
+              <SlidersHorizontal size={14} />
+              一键连接本机 Codex / Antigravity
+            </button>
+          )}
+          {onQuickStart && (
+            <>
+              <button
+                type="button"
+                className="office-qs-pill"
+                onClick={() => onQuickStart("prd-review")}
+              >
+                <FileSearch size={14} />
+                评审一份需求文档
+                <small>只读</small>
+              </button>
+              <button
+                type="button"
+                className="office-qs-pill"
+                onClick={() => onQuickStart("code-and-verify")}
+              >
+                <Bug size={14} />
+                修完一个 Bug 并验收
+                <small>含复核</small>
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {viewMode === "office" ? (
-        bots.length ? (
+        officeBots.length ? (
           <OfficeView
             bots={bots}
             tasks={data.tasks}
@@ -1061,7 +1132,7 @@ export function Team({
             onSelectBot={(id) => onSelectBot?.(id)}
           />
         ) : (
-          <Empty>暂无匹配的 AI 同事</Empty>
+          <Empty>暂无已启用的 AI 同事，请切到卡片视图启用</Empty>
         )
       ) : (
       <div className="cards">

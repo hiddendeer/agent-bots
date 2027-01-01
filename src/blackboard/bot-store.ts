@@ -56,7 +56,7 @@ export const ACP_PRESETS: readonly AcpPreset[] = [
     id: "pi-acp",
     label: "Pi（pi-acp）",
     command: "npx",
-    args: ["--package=pi-acp@^0.0.36", "--", "pi-acp"],
+    args: ["-y", "--package=pi-acp@^0.0.36", "--", "pi-acp"],
     note: "参考 openclaw/acpx，需本地已安装 pi CLI",
   },
   {
@@ -65,6 +65,13 @@ export const ACP_PRESETS: readonly AcpPreset[] = [
     command: "npx",
     args: ["-y", "--package=@agentclientprotocol/codex-acp@^2.16.0", "--", "codex-acp"],
     note: "官方 ACP 适配器，需提前完成 Codex 登录",
+  },
+  {
+    id: "agy-acp",
+    label: "Antigravity（agy acp）",
+    command: "agy",
+    args: ["acp"],
+    note: "使用本机已安装并登录的 Antigravity CLI（agy acp）",
   },
   {
     id: "claude-acp",
