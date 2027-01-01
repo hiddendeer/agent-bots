@@ -1,0 +1,133 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>agent-bots-pi 原型</title>
+<style>
+*{box-sizing:border-box;margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif}
+body{display:flex;height:100vh;color:#1a1a1a;background:#fff;font-size:15.5px;line-height:1.65}
+.left{width:256px;background:#fafafa;border-right:1px solid #ececec;padding:20px 14px;display:flex;flex-direction:column;gap:2px}
+.nav{display:flex;align-items:center;gap:12px;height:42px;padding:0 12px;border-radius:10px;font-size:15px;cursor:pointer}
+.nav:hover{background:#f7f7f7}.nav.on{background:#f0f0f0;font-weight:600}
+.badge{margin-left:auto;background:#f6dfae;color:#8a5a10;font-size:12.5px;padding:1px 8px;border-radius:999px}
+.grp{font-size:12.5px;color:#9a9a9a;margin:20px 12px 6px}
+.squad{display:flex;gap:10px;align-items:center;height:40px;padding:0 12px;border-radius:10px;font-size:14.5px;cursor:pointer}
+.squad:hover{background:#f7f7f7}.squad.on{background:#f0f0f0;font-weight:600}
+.dot{width:7px;height:7px;border-radius:50%;background:#d8a13a}.dot.g{background:#cfcfcf}
+.cnt{margin-left:auto;color:#9a9a9a;font-size:13px}
+.weak{color:#9a9a9a;font-size:13.5px;padding:0 12px}
+.mid{flex:1;display:flex;flex-direction:column;min-width:0}
+.main{flex:1;overflow:auto;padding:56px 48px 24px}
+.col{max-width:740px;margin:0 auto}
+h1{font-size:23px;font-weight:600;line-height:1.35}
+.status{color:#6b6b6b;margin-top:8px}
+.pending{display:inline-flex;gap:10px;align-items:center;margin-top:20px;border:1px solid #ececec;border-radius:12px;padding:10px 16px;font-size:14.5px;cursor:pointer}
+.pending:hover{background:#f7f7f7}
+.members{color:#9a9a9a;font-size:13.5px;margin-top:16px}
+.quick{margin-top:36px;border-top:1px solid #f0f0f0}
+.q{display:flex;justify-content:space-between;align-items:center;padding:18px 4px;border-bottom:1px solid #f0f0f0;cursor:pointer;font-size:15.5px}
+.q:hover{color:#000}.q span{color:#c4c4c4}
+.composer{padding:16px 48px 28px}.comp{max-width:740px;margin:0 auto;border:1px solid #e3e3e3;border-radius:22px;padding:14px 16px 10px;box-shadow:0 2px 12px rgba(0,0,0,.04)}
+.comp input{border:0;outline:0;width:100%;font-size:15px;color:#1a1a1a}
+.comp input::placeholder{color:#b0b0b0}
+.compbar{display:flex;justify-content:space-between;align-items:center;margin-top:8px;color:#9a9a9a}
+.send{width:34px;height:34px;border-radius:50%;border:0;background:#4a5568;color:#fff;font-size:16px;cursor:pointer}
+.right{width:296px;border-left:1px solid #ececec;padding:24px 22px;font-size:13.5px;line-height:1.6}
+.right h3{font-size:15px;font-weight:600;margin-bottom:14px}
+.kv{display:flex;justify-content:space-between;gap:16px;padding:7px 0}
+.kv b{font-weight:400;color:#9a9a9a;white-space:nowrap}.kv span{text-align:right;word-break:break-all}
+.sec{margin-top:28px}.sec h4{font-size:13px;color:#9a9a9a;font-weight:500;margin-bottom:10px}
+.mem{padding:5px 0}.act{display:flex;gap:10px;padding:6px 0;align-items:baseline}
+.act i{width:7px;height:7px;border-radius:50%;background:#2e7d4f;flex:none;position:relative;top:-2px}
+.act i.a{background:#d8a13a}.act time{margin-left:auto;color:#b0b0b0;font-size:12.5px;white-space:nowrap}
+.btn{background:#4a5568;color:#fff;border:0;border-radius:12px;height:40px;padding:0 18px;font-size:14px;font-weight:500;cursor:pointer}
+.btn:hover{filter:brightness(1.06)}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:28px}
+.card{border:1px solid #ececec;border-radius:16px;padding:20px}
+.card h5{font-size:16px;font-weight:600}.card .role{color:#9a9a9a;font-size:13px}
+.card p{font-size:14px;color:#555;margin-top:10px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.credit{font-size:13px;color:#6b6b6b;margin-top:14px}
+.cardbar{display:flex;justify-content:flex-end;gap:18px;margin-top:14px}
+.tbtn{background:none;border:0;color:#6b6b6b;font-size:14px;cursor:pointer}.tbtn:hover{color:#1a1a1a}
+.idle{float:right;color:#9a9a9a;font-size:13px;font-weight:400}
+.feed{display:flex;flex-direction:column}
+.fcard{display:flex;gap:14px;align-items:center;padding:12px 6px;border-radius:12px;cursor:pointer}
+.fcard:hover{background:#f7f7f7}
+.fic{width:38px;height:38px;border-radius:50%;background:#f2f2f2;color:#8a8a8a;display:flex;align-items:center;justify-content:center;font-size:16px;flex:none}
+.ft{font-size:14.5px;font-weight:500;line-height:1.45}.fs{font-size:13px;color:#9a9a9a}
+.fcard time{margin-left:auto;color:#b5b5b5;font-size:12.5px;white-space:nowrap}
+.card{box-shadow:none}
+.pending{background:#fafafa}
+.avatars{display:flex;gap:20px;margin-top:22px}
+.av{display:flex;flex-direction:column;align-items:center;gap:7px;cursor:pointer}
+.av span{font-size:12.5px;color:#8a8a8a}
+.face{width:48px;height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:600;position:relative}
+.avatars.sm{gap:16px}.avatars.sm .face{width:42px;height:42px;font-size:16px}
+.st{position:absolute;right:0;bottom:1px;width:11px;height:11px;border-radius:50%;background:#3d9970;border:2px solid #fff}
+.st.busy{background:#d8a13a}
+.cfg{background:#fafafa;border-radius:16px;padding:6px 16px}
+.crow{display:flex;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid #f0f0f0;cursor:pointer}
+.crow:last-child{border-bottom:0}
+.cic{width:30px;height:30px;border-radius:9px;background:#fff;border:1px solid #eee;display:flex;align-items:center;justify-content:center;color:#9a9a9a;font-size:14px;flex:none}
+.cl{font-size:12px;color:#a8a8a8;line-height:1.4}.cv{font-size:14px;line-height:1.45}
+.cv.weak2{color:#b0b0b0}.cv.path{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chev{margin-left:auto;color:#c8c8c8}
+</style></head><body>
+<aside class="left">
+<div class="nav">＋ 新建任务</div><div class="nav">💬 主聊天</div><div class="nav">☰ 任务中心</div>
+<div class="nav">🗂 待我审批<span class="badge">11</span></div>
+<div class="grp">团队小队</div>
+<div class="squad on"><i class="dot"></i>产研测小队<span class="cnt">3人</span></div>
+<div class="squad"><i class="dot g"></i>研发交付小队<span class="cnt">2人</span></div>
+<div class="squad"><i class="dot g"></i>代码审查小队<span class="cnt">2人</span></div>
+<div class="grp">正在执行</div><div class="weak">当前无运行中任务</div>
+<div class="grp">团队资产</div>
+<div class="nav">👤 AI 同事<span class="cnt">9人</span></div><div class="nav">🧠 团队记忆<span class="cnt">26</span></div>
+<div class="nav">🏪 同事市场</div><div class="nav">📈 执行动态</div>
+</aside>
+<section class="mid"><div class="main"><div class="col">
+<h1>向「产研测小队」派发新目标</h1>
+<div class="status">3 位成员全部空闲 · 2 项待处理 · 最近完成于昨天 23:59</div>
+<div class="pending"><i class="dot"></i>待处理：任务卡片复制 ID 按钮评审 <span style="color:#c4c4c4">›</span></div>
+<div class="avatars">
+<div class="av"><div class="face" style="background:#eef1f5;color:#4a5568">P</div><span>PRD评审</span></div>
+<div class="av"><div class="face" style="background:#eef3ee;color:#4a6b52">研</div><span>研发拆解</span></div>
+<div class="av"><div class="face" style="background:#f3eef5;color:#655a75">Q</div><span>QA用例</span></div>
+</div>
+<div class="quick">
+<div class="q">评审需求，列出风险和验收标准<span>›</span></div>
+<div class="q">把需求拆成开发任务和测试用例<span>›</span></div>
+<div class="q">审查当前项目的改动，标出潜在问题<span>›</span></div>
+</div>
+<div style="display:flex;justify-content:space-between;align-items:center;margin-top:44px">
+<h2 style="font-size:17px">AI 同事</h2><button class="btn">＋ 添加同事</button></div>
+<div class="cards">
+<div class="card"><h5>QA 测试用例拆解 Bot<span class="idle">空闲</span></h5><div class="role">QA 测试</div>
+<p>依据 PRD 与改动范围输出标准测试用例，含边界、异常与权限回归。</p>
+<div class="credit">信用 118 · 已完成 3 项，近期稳定</div>
+<div class="cardbar"><button class="tbtn">停用</button><button class="tbtn">编辑</button></div></div>
+<div class="card"><h5>研发任务拆解 Bot<span class="idle">空闲</span></h5><div class="role">研发拆解</div>
+<p>基于 PRD 与功能清单拆解前后端任务表，标注依赖与风险。</p>
+<div class="credit">信用 117 · 已完成 3 项，近期稳定</div>
+<div class="cardbar"><button class="tbtn">停用</button><button class="tbtn">编辑</button></div></div>
+</div>
+</div></div>
+<div class="composer"><div class="comp"><input placeholder="输入想法，@ 邀请同事讨论，稍后可一键提炼任务">
+<div class="compbar"><span>@</span><button class="send">↑</button></div></div></div>
+</section>
+<aside class="right"><h3>产研测小队</h3>
+<div class="cfg">
+<div class="crow"><span class="cic">▦</span><div><div class="cl">关联项目</div><div class="cv">agent-bots-pi</div></div><span class="chev">›</span></div>
+<div class="crow"><span class="cic">⑂</span><div><div class="cl">GitLab</div><div class="cv weak2">未绑定，点击绑定</div></div><span class="chev">›</span></div>
+<div class="crow"><span class="cic">▤</span><div style="min-width:0"><div class="cl">工作目录</div><div class="cv path" title=".../workspace/agent-bots-pi">…/workspace/agent-bots-pi</div></div></div>
+<div class="crow"><span class="cic">⚙</span><div><div class="cl">执行引擎</div><div class="cv">内置引擎</div></div></div>
+<div class="crow"><span class="cic">◷</span><div><div class="cl">执行预算</div><div class="cv">最多 3 人 · 6 轮</div></div></div>
+</div>
+<div class="sec"><h4>成员</h4><div class="avatars sm">
+<div class="av"><div class="face" style="background:#eef1f5;color:#4a5568">P<i class="st"></i></div><span>PRD评审</span></div>
+<div class="av"><div class="face" style="background:#eef3ee;color:#4a6b52">研<i class="st"></i></div><span>研发拆解</span></div>
+<div class="av"><div class="face" style="background:#f3eef5;color:#655a75">Q<i class="st busy"></i></div><span>QA用例</span></div>
+</div></div>
+<div class="sec"><h4>最近动态</h4>
+<div class="feed">
+<div class="fcard"><div class="fic" >✓</div><div><div class="ft">评审需求，列出风险</div><div class="fs">产研测小队 · 已完成</div></div><time>昨天 23:59</time></div>
+<div class="fcard"><div class="fic" >↻</div><div><div class="ft">任务详情页复验</div><div class="fs">QA 用例 Bot · 已完成</div></div><time>昨天 13:20</time></div>
+<div class="fcard"><div class="fic" >!</div><div><div class="ft">任务卡片复制 ID 评审</div><div class="fs">等你确认</div></div><time>昨天 12:40</time></div>
+</div></div>
+</aside></body></html>
