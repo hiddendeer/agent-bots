@@ -59,7 +59,7 @@ function parseHandoff(raw: string): HandoffCommand {
   } catch {
     return {
       action: "escalate",
-      message: "交接指令 JSON 解析失败，申请人工仲裁。",
+      message: "交接指令 JSON 解析失败，申请人工决定。",
       reason: "invalid-handoff-json",
     };
   }
@@ -188,9 +188,9 @@ export async function teamCollabNode(
       "```handoff",
       '{ "action": "complete", "message": "团队最终交付总结", "reason": "小队分工已全部闭环" }',
       "```",
-      "或遇到重大分歧/缺口申请人工仲裁：",
+      "或遇到重大分歧/缺口申请人工决定：",
       "```handoff",
-      '{ "action": "escalate", "message": "需要人工拍板的问题", "reason": "为何需要人工仲裁" }',
+      '{ "action": "escalate", "message": "需要人工拍板的问题", "reason": "为何需要人工决定" }',
       "```",
       `注意：若剩余轮次 ≤ 1（当前第 ${round}/${maxRounds} 轮），请优先用 \`complete\` 收口或 \`escalate\` 升级人工。`,
     ].join("\n");
@@ -256,7 +256,7 @@ export async function teamCollabNode(
     }
 
     if (handoff.action === "escalate") {
-      breakerReason = `${roleTag} ${bot.id} 主动申请人工仲裁：${handoff.message}`;
+      breakerReason = `${roleTag} ${bot.id} 主动申请人工决定：${handoff.message}`;
       messages.push(teamMsg);
       ctx?.onTeamMessage?.(teamMsg, [...members]);
       ctx?.onBreaker?.(breakerReason);
@@ -265,7 +265,7 @@ export async function teamCollabNode(
     }
 
     if (round >= maxRounds) {
-      breakerReason = `触发硬性轮次熔断：已达互 @ 上限 ${maxRounds} 轮，已冻结讨论交人工仲裁`;
+      breakerReason = `触发硬性轮次熔断：已达互 @ 上限 ${maxRounds} 轮，已冻结讨论交人工决定`;
       const breakerMsg: TeamMessage = { ...teamMsg, action: "breaker", message: breakerReason };
       messages.push(breakerMsg);
       ctx?.onTeamMessage?.(breakerMsg, [...members]);

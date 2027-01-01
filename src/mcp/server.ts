@@ -362,6 +362,7 @@ function formatBotView(bot: ReturnType<typeof listBots>[number], activeByBot: Ma
     role: bot.role,
     enabled: bot.enabled,
     builtin: Boolean(bot.builtin),
+    avatar: bot.avatar,
     description: bot.description,
     antiScope: bot.antiScope,
     tags: bot.tags,
@@ -441,9 +442,34 @@ function parseStringArray(val: unknown): string[] | undefined {
 const STATIC_FILES = new Map<string, { file: string; contentType: string }>([
   ["/workbench.css", { file: "dist/workbench.css", contentType: "text/css; charset=utf-8" }],
   ["/workbench.js", { file: "dist/workbench.js", contentType: "application/javascript; charset=utf-8" }],
+  ["/favicon.svg", { file: "dist/favicon.svg", contentType: "image/svg+xml" }],
+  ["/favicon.ico", { file: "dist/favicon.ico", contentType: "image/x-icon" }],
   ["/", { file: "dist/index.html", contentType: "text/html; charset=utf-8" }],
   ["/index.html", { file: "dist/index.html", contentType: "text/html; charset=utf-8" }],
 ]);
+
+const DIST_ASSET_RE = /^\/(?:assets|avatars)\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\.(js|css|webp|png|jpg|jpeg|svg|ico)$/;
+
+const ASSET_CONTENT_TYPES: Record<string, string> = {
+  js: "application/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  webp: "image/webp",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+};
+
+function resolveStaticAsset(pathname: string): { file: string; contentType: string } | undefined {
+  const hit = STATIC_FILES.get(pathname);
+  if (hit) return hit;
+  const match = DIST_ASSET_RE.exec(pathname);
+  if (!match) return undefined;
+  const contentType = ASSET_CONTENT_TYPES[match[1]];
+  if (!contentType) return undefined;
+  return { file: "dist" + pathname, contentType };
+}
 
 async function handleApiRequest(
   req: IncomingMessage,
@@ -1023,6 +1049,7 @@ async function handleApiRequest(
         name,
         role: typeof body.role === "string" ? (body.role as BotRole) : "specialist",
         enabled: typeof body.enabled === "boolean" ? body.enabled : true,
+        avatar: typeof body.avatar === "string" ? body.avatar : undefined,
         description: typeof body.description === "string" ? body.description : undefined,
         antiScope: typeof body.antiScope === "string" ? body.antiScope : undefined,
         tags: parseStringArray(body.tags),
@@ -1076,6 +1103,7 @@ async function handleApiRequest(
           name: typeof body.name === "string" ? body.name : undefined,
           role: typeof body.role === "string" ? (body.role as BotRole) : undefined,
           enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+          avatar: typeof body.avatar === "string" ? body.avatar : undefined,
           description: typeof body.description === "string" ? body.description : undefined,
           antiScope: typeof body.antiScope === "string" ? body.antiScope : undefined,
           tags: body.tags !== undefined ? parseStringArray(body.tags) : undefined,
@@ -1398,12 +1426,8 @@ export async function startMcpServer(options?: {
       return;
     }
 
-    // Vite 动态分包仅开放构建目录下的单层 JS 文件。
-    const staticAsset = STATIC_FILES.get(pathname) ?? (
-      /^\/assets\/[A-Za-z0-9_-]+\.js$/.test(pathname)
-        ? { file: "dist" + pathname, contentType: "application/javascript; charset=utf-8" }
-        : undefined
-    );
+    // 仅开放构建目录下的单层静态脚本、样式与头像/图片资源。
+    const staticAsset = resolveStaticAsset(pathname);
     if (staticAsset && method === "GET") {
       try {
         const content = await readFile(join(webRoot, staticAsset.file));

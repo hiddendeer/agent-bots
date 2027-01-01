@@ -114,6 +114,8 @@ export interface BotProfile {
   role: BotRole;
   enabled: boolean;
   builtin?: boolean;
+  /** 可选预制头像 ID（`avatar-01` 至 `avatar-18`）。 */
+  avatar?: string;
   /** ≤100 字自然语言能力简介：做什么、产出什么、最擅长哪类任务。 */
   description: string;
   /** 不擅长 / 明确拒绝接单的能力边界，防止管理员错派。 */
@@ -508,6 +510,7 @@ export interface UpsertBotInput {
   readonly name: string;
   readonly role?: BotRole;
   readonly enabled?: boolean;
+  readonly avatar?: string;
   readonly description?: string;
   readonly antiScope?: string;
   readonly tags?: string[];
@@ -554,6 +557,16 @@ function normalizeBackend(input: BotBackendConfig | undefined): BotBackendConfig
   };
 }
 
+function normalizeAvatar(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!/^avatar-(0[1-9]|1[0-8])$/.test(trimmed)) {
+    throw new Error("头像标识仅支持 avatar-01 至 avatar-18。");
+  }
+  return trimmed;
+}
+
 export function upsertBot(input: UpsertBotInput): BotProfile {
   const cleanId = input.id.trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{1,48}$/.test(cleanId)) {
@@ -572,6 +585,14 @@ export function upsertBot(input: UpsertBotInput): BotProfile {
     existing.name = cleanName;
     if (input.role) existing.role = input.role;
     if (typeof input.enabled === "boolean") existing.enabled = input.enabled;
+    if (input.avatar !== undefined) {
+      const avatar = normalizeAvatar(input.avatar);
+      if (avatar) {
+        existing.avatar = avatar;
+      } else {
+        delete existing.avatar;
+      }
+    }
     if (typeof input.description === "string" && input.description.trim()) {
       existing.description = input.description.trim();
     }
@@ -639,6 +660,8 @@ export function upsertBot(input: UpsertBotInput): BotProfile {
     backend: normalizeBackend(input.backend),
     updatedAt: ts,
   };
+  const avatar = normalizeAvatar(input.avatar);
+  if (avatar) profile.avatar = avatar;
 
   bots.push(profile);
   saveBots(bots);
@@ -656,6 +679,7 @@ export function patchBot(
     name: patch.name ?? existing.name,
     role: patch.role ?? existing.role,
     enabled: patch.enabled ?? existing.enabled,
+    avatar: patch.avatar !== undefined ? patch.avatar : existing.avatar,
     description: patch.description ?? existing.description,
     antiScope: patch.antiScope ?? existing.antiScope,
     tags: patch.tags ?? existing.tags,

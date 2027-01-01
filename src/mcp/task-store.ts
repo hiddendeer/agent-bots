@@ -642,7 +642,7 @@ async function runTaskInBackground(
                 : msg.action === "complete"
                   ? `第 ${msg.round} 轮 · ${msg.fromBotId} 宣布交付`
                   : msg.action === "escalate"
-                    ? `第 ${msg.round} 轮 · ${msg.fromBotId} 申请人工仲裁`
+                    ? `第 ${msg.round} 轮 · ${msg.fromBotId} 申请人工决定`
                     : `第 ${msg.round} 轮 · 触发熔断`,
             detail: msg.message,
             status: msg.action === "breaker" || msg.action === "escalate" ? "error" : "done",
@@ -847,7 +847,7 @@ async function runTaskInBackground(
       }
       pushStep(snapshot, {
         kind: "review",
-        title: "已冻结并置顶待处理（等待人工仲裁）",
+        title: "已冻结并置顶待处理（等待人工决定）",
         detail: snapshot.breakerReason,
         status: "error",
       });
