@@ -7,13 +7,13 @@
     gap: 8px;
   }
   .doctor {
-    margin-bottom: 20px;
+    margin-bottom: 16px;
     background: white;
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    padding: 13px 16px;
-    gap: 18px;
-    font-size: 13px;
+    padding: 16px;
+    gap: 16px;
+    font-size: 14px;
   }
   .doctor-title {
     display: grid;

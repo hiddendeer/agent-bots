@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 const backend = "http://127.0.0.1:" + (process.env.MCP_PORT || 8787);
 export default defineConfig({
   root: "ui",
+  publicDir: "../public",
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {

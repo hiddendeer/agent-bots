@@ -5,10 +5,10 @@ import { Create, Detail } from "./Tasks";
 import { Desk, type View } from "./Desk";
 import "./style.css";
 import "./desk.css";
+import "./office.css";
 
 const subviews: Exclude<View, "desk">[] = [
   "tasks",
-  "lobby",
   "stream",
   "team",
   "memory",
@@ -16,6 +16,7 @@ const subviews: Exclude<View, "desk">[] = [
 ];
 const readView = (): View => {
   const hash = location.hash.slice(1);
+  if (hash === "lobby") return "desk";
   return subviews.includes(hash as Exclude<View, "desk">)
     ? (hash as Exclude<View, "desk">)
     : "desk";

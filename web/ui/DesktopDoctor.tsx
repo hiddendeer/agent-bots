@@ -10,7 +10,13 @@ import { api, checkResponse } from "./data";
 type Report = Awaited<ReturnType<typeof runAbpDoctor>>;
 type Probe = Awaited<ReturnType<typeof runAbpReadonlyProbe>>;
 
-export function DesktopDoctor({ compact = false }: { compact?: boolean }) {
+export function DesktopDoctor({
+  compact = false,
+  hideWhenHealthy = false,
+}: {
+  compact?: boolean;
+  hideWhenHealthy?: boolean;
+}) {
   const [expanded, expand] = useState(false);
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState("");
@@ -66,10 +72,16 @@ export function DesktopDoctor({ compact = false }: { compact?: boolean }) {
   }, [attempt]);
 
   const checks = report?.summaryCards ?? [];
+  const hasRequiredIssue =
+    !!error ||
+    (!!report &&
+      (!report.doctor?.summary?.ready ||
+        checks.some((c) => c.required && !c.available)));
+  if (compact && hideWhenHealthy && !hasRequiredIssue) return null;
   return (
     <section className={"doctor" + (compact ? " compact" : "") +
       (compact && !expanded && !error && report?.doctor?.summary?.ready && checks.every(c => c.available) ? " folded" : "")} aria-label="本机环境">
-      <div className="doctor-title" data-issue={!!error || checks.some(c=>!c.available) || (!loading && !report?.doctor?.summary?.ready)}>
+      <div className="doctor-title" data-issue={hasRequiredIssue || checks.some(c=>!c.available)}>
         <Activity size={17} />
         {compact ? <button onClick={() => expand(!expanded)} title="展开或收起环境详情">Doctor</button> : <strong>Doctor</strong>}
         <small role="status">

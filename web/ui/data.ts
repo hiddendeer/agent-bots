@@ -9,6 +9,7 @@ export type Task = McpTaskRecord;
 export type Bot = BotProfile;
 export type Draft = Partial<NonNullable<LobbyMessage["taskDraft"]>> & {
   sourceLobby?: { topicId: string; messageId: string };
+  cwd?: string;
 };
 export const modes = {
   "team-collab": "智能组队",
@@ -18,29 +19,111 @@ export const modes = {
   "code-and-verify": "编码验收",
 };
 export const statuses = {
-  QUEUED: "待处理",
-  RUNNING: "执行中",
+  QUEUED: "排队中",
+  RUNNING: "进行中",
   IN_REVIEW: "待验收",
   DONE: "已完成",
-  FAILED: "失败",
+  FAILED: "执行失败",
   ABORTED: "已中止",
-  PAUSED_INFRA: "等待恢复",
+  PAUSED_INFRA: "通道暂停",
 };
+export function taskStatusLabel(t: Task): string {
+  if (
+    t.status === "IN_REVIEW" &&
+    (t.currentStage === "needs_arbitration" || !!t.breakerReason?.trim())
+  ) {
+    return "待决策";
+  }
+  return statuses[t.status];
+}
+export function stepStatusLabel(s?: string): string {
+  switch ((s || "").toLowerCase()) {
+    case "done":
+    case "completed":
+    case "ok":
+      return "已完成";
+    case "running":
+    case "in_progress":
+      return "执行中";
+    case "error":
+    case "failed":
+      return "异常";
+    case "pending":
+    case "queued":
+      return "待处理";
+    case "skipped":
+      return "已跳过";
+    default:
+      return "处理中";
+  }
+}
+export function prStatusLabel(s?: string): string {
+  switch ((s || "").toLowerCase()) {
+    case "pending":
+      return "待审核";
+    case "merged":
+    case "approved":
+      return "已合入";
+    case "rejected":
+      return "已驳回";
+    default:
+      return s || "未知";
+  }
+}
+export function healthLabel(s?: string): string {
+  switch ((s || "").toLowerCase()) {
+    case "healthy":
+      return "正常";
+    case "degraded":
+      return "波动";
+    case "unhealthy":
+      return "异常";
+    default:
+      return "未知";
+  }
+}
+export function backendModeLabel(m?: string): string {
+  return m === "go-only" ? "只读预览" : "完整读写模式";
+}
 export const title = (t: Task) =>
   t.title || t.requirement?.slice(0, 45) || t.taskId;
-export const time = (s: string) =>
-  new Date(s).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+export function fullTime(s: string): string {
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return "--";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+export function time(s: string): string {
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return "--";
+  const now = new Date();
+  const diffMs = now.getTime() - d.getTime();
+  if (diffMs < 60_000) return "刚刚";
+  const diffMin = Math.floor(diffMs / 60_000);
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = todayStart - 86_400_000;
+  if (d.getTime() >= todayStart) {
+    return `${Math.floor(diffMin / 60)} 小时前`;
+  }
+  if (d.getTime() >= yesterdayStart) {
+    return `昨天 ${hm}`;
+  }
+  const diffDays = Math.floor((todayStart - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86_400_000);
+  if (diffDays < 7) return `${diffDays} 天前`;
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${hm}`;
+  }
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+}
+export const relativeTime = time;
 export const urlId = encodeURIComponent;
 export async function checkResponse(res: Response) {
   if (res.ok) return;
-  if (res.status === 401) throw Error("会话无效或已过期，请重新打开工作台。");
-  if (res.status === 403) throw Error("访问被拒绝，请从受信任的工作台入口打开。");
+  if (res.status === 401) throw Error("会话无效或已过期，请重新打开 Guse。");
+  if (res.status === 403) throw Error("访问被拒绝，请从受信任的 Guse 入口打开。");
   const body = await res.json().catch(() => null);
   if (res.status === 503 && body?.code === "NODE_BACKEND_DISABLED") {
     throw Error("纯 Go 模式暂不支持此操作，请切换到混合模式。");
@@ -63,6 +146,14 @@ export async function api<T = unknown>(
 }
 interface Store {
   backendMode?: string;
+  overview?: {
+    service?: {
+      projectRoot?: string;
+      model?: string;
+      primaryModel?: string;
+      executor?: string;
+    };
+  };
   health?: { status: string; bannerText?: string };
   tasks: Task[];
   bots: Bot[];
@@ -109,7 +200,7 @@ export function useStore() {
       // EventSource 不暴露 HTTP 状态。只在永久断开时检查一次同源响应。
       setSync("已断开");
       setReady(false);
-      const fallback = "实时连接已断开，请检查工作台服务。";
+      const fallback = "实时连接已断开，请检查 Guse 服务。";
       try {
         const res = await fetch("/api/events", {
           headers: { Accept: "text/event-stream" },
@@ -132,7 +223,7 @@ export function useStore() {
         bots: d.overview.bots,
         topics: d.lobby.topics,
       });
-      setSync(d.backendMode === "go-only" ? "纯 Go 快照" : "实时同步中");
+      setSync(d.backendMode === "go-only" ? "只读预览" : "实时同步中");
       setReady(true);
     });
     stream.addEventListener("system_health", (event) => {
