@@ -33,7 +33,28 @@ const (
 	CodeNodeBackendDisabled   = "NODE_BACKEND_DISABLED"
 )
 
-var assetJSRe = regexp.MustCompile(`^/assets/[A-Za-z0-9_-]+\.js$`)
+var distAssetRe = regexp.MustCompile(`^/(?:assets|avatars)/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\.(js|css|webp|png|jpg|jpeg|svg|ico)$`)
+
+func contentTypeForExt(ext string) string {
+	switch ext {
+	case "js":
+		return "application/javascript; charset=utf-8"
+	case "css":
+		return "text/css; charset=utf-8"
+	case "webp":
+		return "image/webp"
+	case "png":
+		return "image/png"
+	case "jpg", "jpeg":
+		return "image/jpeg"
+	case "svg":
+		return "image/svg+xml"
+	case "ico":
+		return "image/x-icon"
+	default:
+		return ""
+	}
+}
 
 // ParseBackendMode validates backend mode strings.
 func ParseBackendMode(raw string) (BackendMode, error) {
@@ -207,12 +228,13 @@ func (s *Server) handleHealth(w http.ResponseWriter) {
 		nodeStatus = s.nodeProxy.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"service":      ServiceIDGoDaemon,
-		"backendMode":  string(s.cfg.BackendMode),
-		"authMode":     string(s.cfg.Auth.Mode()),
-		"nodeUpstream": nodeStatus,
-		"recovery":     s.cfg.Recovery,
+		"ok":            true,
+		"service":       ServiceIDGoDaemon,
+		"staticAvatars": true,
+		"backendMode":   string(s.cfg.BackendMode),
+		"authMode":      string(s.cfg.Auth.Mode()),
+		"nodeUpstream":  nodeStatus,
+		"recovery":      s.cfg.Recovery,
 	})
 }
 
@@ -588,15 +610,25 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request, path string
 	case "/workbench.css":
 		rel = filepath.Join("dist", "workbench.css")
 		contentType = "text/css; charset=utf-8"
+	case "/favicon.svg":
+		rel = filepath.Join("dist", "favicon.svg")
+		contentType = "image/svg+xml"
+	case "/favicon.ico":
+		rel = filepath.Join("dist", "favicon.ico")
+		contentType = "image/x-icon"
 	default:
-		if assetJSRe.MatchString(path) {
-			rel = filepath.Join("dist", strings.TrimPrefix(path, "/"))
-			contentType = "application/javascript; charset=utf-8"
+		if m := distAssetRe.FindStringSubmatch(path); m != nil {
+			contentType = contentTypeForExt(m[1])
+			if contentType == "" {
+				return false
+			}
+			rel = filepath.Join("dist", filepath.FromSlash(strings.TrimPrefix(path, "/")))
 		} else {
 			return false
 		}
 	}
-	content, err := os.ReadFile(filepath.Join(webRoot, rel))
+	fullPath := filepath.Join(webRoot, rel)
+	info, err := os.Stat(fullPath)
 	if err != nil {
 		if (path == "/" || path == "/index.html") && errors.Is(err, os.ErrNotExist) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
@@ -608,8 +640,22 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request, path string
 		}
 		return false
 	}
+	etag := fmt.Sprintf(`"%x-%x"`, info.ModTime().UnixNano(), info.Size())
+	cacheControl := "no-cache"
+	if strings.HasPrefix(path, "/avatars/") || strings.HasPrefix(path, "/assets/") || path == "/favicon.svg" || path == "/favicon.ico" {
+		cacheControl = "public, max-age=3600"
+	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", cacheControl)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	content, err := os.ReadFile(fullPath)
+	if err != nil {
+		return false
+	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(content)
 	return true

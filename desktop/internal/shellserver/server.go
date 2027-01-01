@@ -259,16 +259,29 @@ const commonCSS = `
   --warn-fg: #a15c07;
   --bad-bg: #fdecec;
   --bad-fg: #b42318;
-  --accent: #24262b;
+  --accent: #1a73e8;
+  --accent-hover: #1557b0;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
+  padding-top: var(--mygo-titlebar-height, 0px);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
   background: var(--bg);
   color: var(--text);
   line-height: 1.5;
+}
+.titlebar-drag {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--mygo-titlebar-height, 0px);
+  background: var(--bg);
+  --app-region: drag;
+  -webkit-app-region: drag;
+  z-index: 20;
 }
 .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 24px 40px; }
 header {
@@ -278,21 +291,24 @@ header {
 .brand { display: flex; align-items: center; gap: 12px; }
 .logo {
   width: 36px; height: 36px; border-radius: 10px;
-  background: #24262b; color: #fff; font-weight: 700;
+  background: #eef1f5; color: #2d3748; font-weight: 700;
+  border: 1px solid #d6dce5;
   display: grid; place-items: center; font-size: 16px;
 }
 h1 { margin: 0; font-size: 20px; font-weight: 650; }
 .sub { color: var(--muted); font-size: 13px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 button, a.btn {
-  appearance: none; border: 1px solid var(--border); background: #fff;
-  color: var(--text); border-radius: 8px; padding: 8px 13px;
-  font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none;
+  appearance: none; border: 0; background: #f1f3f4;
+  color: #3c4043; border-radius: 999px; height: 42px; padding: 0 20px;
+  font-size: 14px; font-weight: 500; cursor: pointer; text-decoration: none;
   display: inline-flex; align-items: center; gap: 6px;
 }
+button:hover, a.btn:hover { background: #e5e7eb; }
 button.primary, a.btn.primary {
-  background: var(--accent); border-color: var(--accent); color: #fff;
+  background: var(--accent); color: #fff; font-weight: 600;
 }
+button.primary:hover, a.btn.primary:hover { background: var(--accent-hover); }
 button:disabled { opacity: 0.55; cursor: wait; }
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
@@ -336,16 +352,18 @@ const indexHTML = `<!doctype html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Pi 协作工作台 · 启动与恢复</title>
+<title>Guse</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect x='14.75' y='14.75' width='226.5' height='226.5' rx='51.25' fill='%23eef1f5' stroke='%23d6dce5' stroke-width='5.5'/%3E%3Cpath d='M178.43 88.60A64 64 0 1 0 191.50 120L129 120L129 142L166.54 142A41 41 0 1 1 160.31 102.76Z' fill='%232d3748'/%3E%3C/svg%3E" />
 <style>` + commonCSS + `</style>
 </head>
 <body>
+<div class="titlebar-drag" aria-hidden="true"></div>
 <div class="wrap">
   <header>
     <div class="brand">
-      <div class="logo">π</div>
+      <div class="logo">G</div>
       <div>
-        <h1>Pi 协作工作台</h1>
+        <h1>Guse</h1>
         <div class="sub" id="subtitle">正在检测并启动本地工作台服务与 abp daemon…</div>
       </div>
     </div>
@@ -357,7 +375,7 @@ const indexHTML = `<!doctype html>
 
   <div class="grid-2">
     <div class="card">
-      <div class="stat-top"><h2>agent-bots-pi 工作台服务</h2><span class="pill warn" id="wbPill">检测中</span></div>
+      <div class="stat-top"><h2>Guse 工作台服务</h2><span class="pill warn" id="wbPill">检测中</span></div>
       <dl class="kv" id="wbKv"></dl>
       <div id="wbFix"></div>
       <pre class="log" id="wbLog">等待日志…</pre>
@@ -447,14 +465,16 @@ const diagnosticsHTML = `<!doctype html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Pi 协作工作台 · 诊断与 CLI 状态</title>
+<title>Guse · 诊断与 CLI 状态</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect x='14.75' y='14.75' width='226.5' height='226.5' rx='51.25' fill='%23eef1f5' stroke='%23d6dce5' stroke-width='5.5'/%3E%3Cpath d='M178.43 88.60A64 64 0 1 0 191.50 120L129 120L129 142L166.54 142A41 41 0 1 1 160.31 102.76Z' fill='%232d3748'/%3E%3C/svg%3E" />
 <style>` + commonCSS + `</style>
 </head>
 <body>
+<div class="titlebar-drag" aria-hidden="true"></div>
 <div class="wrap">
   <header>
     <div class="brand">
-      <div class="logo">π</div>
+      <div class="logo">G</div>
       <div>
         <h1>诊断与 CLI 控制面状态</h1>
         <div class="sub" id="sub">CLI-first：此页面每个操作均直接调用等价 abp 命令，无 UI 私有能力。</div>
@@ -473,7 +493,7 @@ const diagnosticsHTML = `<!doctype html>
 
   <section class="section grid-2">
     <div class="card">
-      <div class="stat-top"><h2>agent-bots-pi 本地服务</h2><span class="pill warn" id="wbPill">检测中</span></div>
+      <div class="stat-top"><h2>Guse 本地服务</h2><span class="pill warn" id="wbPill">检测中</span></div>
       <dl class="kv" id="wbKv"></dl>
       <div id="wbFix"></div>
       <pre class="log" id="wbLog">暂无日志</pre>

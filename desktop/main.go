@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,8 +26,10 @@ import (
 )
 
 const (
-	appName    = "PiWorkbenchDesktop"
-	appVersion = "0.2.0-s1"
+	appName            = "Guse"
+	appDisplayTitle    = "Guse"
+	appVersion         = "0.2.0"
+	mainTitleBarHeight = 40
 )
 
 type cliOptions struct {
@@ -110,29 +113,41 @@ func toMB(b uint64) float64 {
 	return float64(int(float64(b)/(1024*1024)*100)) / 100
 }
 
-func probeExternalGoDaemon(port int) (found bool, authMode string, backendMode string) {
+func probeExternalGoDaemon(port int) (found bool, authMode string, backendMode string, stale bool) {
 	client := &http.Client{Timeout: 600 * time.Millisecond}
 	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
 	if err != nil {
-		return false, "", ""
+		return false, "", "", false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, "", ""
+		return false, "", "", false
 	}
 	var body struct {
-		OK          bool   `json:"ok"`
-		Service     string `json:"service"`
-		AuthMode    string `json:"authMode"`
-		BackendMode string `json:"backendMode"`
+		OK            bool   `json:"ok"`
+		Service       string `json:"service"`
+		AuthMode      string `json:"authMode"`
+		BackendMode   string `json:"backendMode"`
+		StaticAvatars bool   `json:"staticAvatars"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&body) != nil {
-		return false, "", ""
+		return false, "", "", false
 	}
-	if body.OK && body.Service == controlplane.ServiceIDGoDaemon {
-		return true, body.AuthMode, body.BackendMode
+	if !body.OK || body.Service != controlplane.ServiceIDGoDaemon {
+		return false, "", "", false
 	}
-	return false, "", ""
+	if !body.StaticAvatars {
+		avResp, avErr := client.Get(fmt.Sprintf("http://127.0.0.1:%d/avatars/avatar-01.webp", port))
+		if avErr != nil {
+			return false, body.AuthMode, body.BackendMode, true
+		}
+		ct := avResp.Header.Get("Content-Type")
+		avResp.Body.Close()
+		if avResp.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(ct), "image/webp") {
+			return false, body.AuthMode, body.BackendMode, true
+		}
+	}
+	return true, body.AuthMode, body.BackendMode, false
 }
 
 func bootstrapURL(baseURL string, authMgr *auth.Manager, targetPath string) string {
@@ -144,21 +159,38 @@ func bootstrapURL(baseURL string, authMgr *auth.Manager, targetPath string) stri
 	return fmt.Sprintf("%s/api/auth/bootstrap?ticket=%s", base, ticket)
 }
 
+func shouldAcceptPageTitle(title string) bool {
+	return strings.HasPrefix(strings.TrimSpace(title), appDisplayTitle)
+}
+
+func exeDisplayName() string {
+	if p, err := os.Executable(); err == nil {
+		if base := filepath.Base(p); base != "" && base != "." {
+			return base
+		}
+	}
+	return appDisplayTitle + ".exe"
+}
+
 func mainWindowOptions(initialURL string) mygo.WindowOptions {
 	return mygo.WindowOptions{
-		Title:           "Pi 协作工作台",
+		Title:           appDisplayTitle,
 		URL:             initialURL,
 		Width:           1360,
 		Height:          860,
 		MinWidth:        960,
 		MinHeight:       640,
 		StateKey:        "main",
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  mainTitleBarHeight,
 		AutoHideMenuBar: true,
-		BackgroundColor: "#f7f7f8",
+		BackgroundColor: "#ffffff",
 	}
 }
 
 func main() {
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(48 << 20)
 	startTime := time.Now()
 	opts := parseFlags(os.Args[1:])
 
@@ -173,6 +205,7 @@ func main() {
 
 	mygo.App.SetName(appName)
 	mygo.App.SetVersion(appVersion)
+	mygo.Theme.SetSource(mygo.ThemeLight)
 
 	logDir := filepath.Join(sidecar.CacheDir(), "logs")
 	desktopLog := sidecar.NewLogBuffer(filepath.Join(logDir, "desktop.log"))
@@ -191,8 +224,12 @@ func main() {
 	reuseExternalGo := false
 	extAuthMode := ""
 	extBackendMode := ""
+	extStale := false
 	if backendMode != controlplane.BackendNode {
-		reuseExternalGo, extAuthMode, extBackendMode = probeExternalGoDaemon(opts.port)
+		reuseExternalGo, extAuthMode, extBackendMode, extStale = probeExternalGoDaemon(opts.port)
+		if extStale {
+			desktopLog.Append(fmt.Sprintf("WARNING: refusing to reuse stale external go daemon on port %d without /avatars/* static support", opts.port))
+		}
 	}
 
 	explicitToken := strings.TrimSpace(os.Getenv("ABP_AUTH_TOKEN"))
@@ -482,7 +519,14 @@ func main() {
 	}
 
 	mygo.App.WhenReady(func() {
+		if err := mygo.App.Dock.SetIcon(appIconPNG); err != nil {
+			desktopLog.Append("WARNING: set dock icon: " + err.Error())
+		}
 		win := mygo.NewWindow(mainWindowOptions(initialURL))
+		if err := win.SetIcon(appIconPNG); err != nil {
+			desktopLog.Append("WARNING: set window icon: " + err.Error())
+		}
+		win.SetWindowButtonsTheme(mygo.ThemeLight)
 		mainWin.Store(win)
 
 		win.OnReadyToShow(func() {
@@ -494,6 +538,11 @@ func main() {
 		})
 
 		page := win.Page()
+		page.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
+			if !shouldAcceptPageTitle(e.Title) {
+				e.PreventDefault()
+			}
+		})
 		page.OnDidFailLoad(func(err *mygo.LoadError) {
 			desktopLog.Append(fmt.Sprintf("page load failed code=%d desc=%s url=%s", err.Code, err.Description, err.URL))
 		})
@@ -543,7 +592,7 @@ func main() {
 					if opts.metricsOut != "" {
 						captureMs := time.Since(startTime).Milliseconds()
 						shellMem, _ := proc.SampleProcessMemory(os.Getpid())
-						shellMem.Name = "pi-workbench-desktop.exe"
+						shellMem.Name = exeDisplayName()
 						wvTree := proc.SampleProcessTreeMemory(page.ProcessID())
 						totalWS := shellMem.WorkingSetBytes + wvTree.TotalWorkingSetBytes
 						totalPriv := shellMem.PrivateBytes + wvTree.TotalPrivateBytes
@@ -719,6 +768,7 @@ func main() {
 			desktopLog.Append("navigating to go controlplane workbench: " + base + "/")
 			_ = page.LoadURL(entryURL)
 			wg.Wait()
+			debug.FreeOSMemory()
 		}()
 	})
 

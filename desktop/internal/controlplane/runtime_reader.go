@@ -341,7 +341,7 @@ func (r *RuntimeReader) Overview(backendMode, authMode string) map[string]any {
 	modelLabel := env["LLM_PROVIDER"] + "/" + env["LLM_MODEL"]
 	return map[string]any{
 		"service": map[string]any{
-			"name":             "Pi Agent 黑板工作台",
+			"name":             "Guse",
 			"version":          "1.3.0-go-s1",
 			"model":            modelLabel,
 			"primaryModel":     modelLabel,

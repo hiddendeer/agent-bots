@@ -1,4 +1,4 @@
-# Pi 协作工作台 · MyGo 桌面端与 Go 控制面（S1）
+# Guse · MyGo 桌面端与 Go 控制面（S1）
 
 独立 Go 桌面壳与核心控制面目录，基于固定版本 **`github.com/egoist/mygo v0.7.4`**（MIT License，见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）与 Windows 系统 **WebView2**，复用现有 React 工作台（不重写 UI），并通过 CLI-first 契约对接 `agent-bots-pi` 与 `abp`。
 
@@ -34,18 +34,19 @@
 
 ```powershell
 Set-Location desktop
+go generate .
 go vet ./...
 go test -v ./...
-go build -ldflags="-H=windowsgui" -trimpath -o pi-workbench-desktop.exe .
+go build -ldflags="-H=windowsgui" -trimpath -o Guse.exe .
 go build -trimpath -o abpd.exe ./cmd/abpd
 ```
 
 运行示例：
 
 ```powershell
-.\desktop\pi-workbench-desktop.exe                      # 默认 go-hybrid + strict 鉴权
-.\desktop\pi-workbench-desktop.exe --backend go-only    # 纯 Go 模式（0 node.exe）
-.\desktop\pi-workbench-desktop.exe --backend node       # 一键回滚纯 Node 模式
+.\desktop\Guse.exe                      # 默认 go-hybrid + strict 鉴权
+.\desktop\Guse.exe --backend go-only    # 纯 Go 模式（0 node.exe）
+.\desktop\Guse.exe --backend node       # 一键回滚纯 Node 模式
 ```
 
 ## 日志与状态位置

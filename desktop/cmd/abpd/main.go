@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -276,6 +277,8 @@ func normalizeHost(h string) string {
 }
 
 func main() {
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(48 << 20)
 	if len(os.Args) < 2 {
 		printJSON(map[string]any{
 			"error":    "expected command: serve, doctor, engine list, auth status, task list|get|recover, probe",

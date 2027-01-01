@@ -506,4 +506,65 @@ func TestStaticServingRemovesLegacyAndRequiresDist(t *testing.T) {
 			t.Fatalf("GET %s with dist: expected 404, got %d", p, resp.StatusCode)
 		}
 	}
+
+	// Verify /avatars/* and /assets/* image static serving and traversal guards.
+	if err := os.MkdirAll(filepath.Join(distDir, "avatars"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(distDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(distDir, "avatars", "avatar-01.webp"), []byte("RIFFmockwebp"), 0o644)
+	_ = os.WriteFile(filepath.Join(distDir, "assets", "avatar-02.png"), []byte("\x89PNGmock"), 0o644)
+	_ = os.WriteFile(filepath.Join(distDir, "avatars", "secret.json"), []byte("{}"), 0o644)
+
+	for _, tc := range []struct {
+		path string
+		ct   string
+	}{
+		{"/avatars/avatar-01.webp", "image/webp"},
+		{"/assets/avatar-02.png", "image/png"},
+	} {
+		r, err := http.Get(srv.URL() + tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		etag := r.Header.Get("ETag")
+		cc := r.Header.Get("Cache-Control")
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || r.Header.Get("Content-Type") != tc.ct || etag == "" || cc != "public, max-age=3600" {
+			t.Fatalf("GET %s: expected 200 %q with ETag and max-age=3600, got %d %q etag=%q cc=%q", tc.path, tc.ct, r.StatusCode, r.Header.Get("Content-Type"), etag, cc)
+		}
+		reReq, _ := http.NewRequest(http.MethodGet, srv.URL()+tc.path, nil)
+		reReq.Header.Set("If-None-Match", etag)
+		r2, err := http.DefaultClient.Do(reReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2.Body.Close()
+		if r2.StatusCode != http.StatusNotModified {
+			t.Fatalf("GET %s with If-None-Match: expected 304, got %d", tc.path, r2.StatusCode)
+		}
+	}
+	for _, p := range []string{"/avatars/avatar-99.webp", "/avatars/../index.html", "/avatars/secret.json"} {
+		r, err := http.Get(srv.URL() + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s: expected 404, got %d", p, r.StatusCode)
+		}
+	}
+
+	hr, err := http.Get(srv.URL() + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hBody map[string]any
+	_ = json.NewDecoder(hr.Body).Decode(&hBody)
+	hr.Body.Close()
+	if hr.StatusCode != http.StatusOK || hBody["staticAvatars"] != true {
+		t.Fatalf("GET /health: expected staticAvatars=true, got %d %+v", hr.StatusCode, hBody)
+	}
 }

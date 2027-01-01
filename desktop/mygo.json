@@ -1,6 +1,8 @@
 {
-  "name": "PiWorkbenchDesktop",
-  "identifier": "local.agentbotspi.desktop",
-  "version": "0.1.0-mvp",
+  "name": "Guse",
+  "slug": "guse",
+  "identifier": "local.guse.desktop",
+  "version": "0.2.0",
+  "icon": "assets/guse-icon.png",
   "out": "build"
 }
