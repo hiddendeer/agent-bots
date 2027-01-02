@@ -306,7 +306,7 @@ export interface BotOfficeStatus {
 }
 
 const workLabels = {
-  IN_REVIEW: "等你决策", RUNNING: "工作中", QUEUED: "排队中", PAUSED_INFRA: "通道暂停",
+  IN_REVIEW: "等你决策", RUNNING: "工作中", PAUSED_INFRA: "阻塞", QUEUED: "排队中",
 } as const;
 
 function involvesBot(t: Task, bot: Bot) {

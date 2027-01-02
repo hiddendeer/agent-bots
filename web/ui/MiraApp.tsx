@@ -66,6 +66,13 @@ import { BotAvatar, MiraDrawer, type DrawerPayload } from "./MiraDrawer";
 import { MiraChat } from "./MiraChat";
 import { MiraSettings, type SettingsTab } from "./MiraSettings";
 import {
+  ContractDrawerBody,
+  SquadBlackboardMain,
+  TeamListPane,
+  type SquadTabId,
+} from "./TeamBlackboard";
+import { deriveSquadSummaries } from "./blackboard";
+import {
   MARKET_INTENTS,
   MARKET_INTENT_META,
   applyThemePref,
@@ -83,10 +90,12 @@ import {
   type ThemePref,
 } from "./personas";
 import {
+  SQUAD_PROJECTS_KEY,
   deriveSquads,
   engineLabel,
   isArbitrationTask,
   isDecisionTask,
+  loadRecord,
   middleEllipsisPath,
   projectLabel,
   sortActiveTasks,
@@ -146,7 +155,8 @@ function readInitialTeamSub(): TeamSub {
   const h = location.hash.slice(1);
   if (h === "office") return "office";
   if (h === "market") return "market";
-  return "now";
+  if (h === "now") return "now";
+  return "squads";
 }
 
 function GuseLogoMark() {
@@ -497,6 +507,38 @@ function MiraDecisions({
   );
 }
 
+const LIST_WIDTH_KEY = "guse-list-width";
+const LIST_WIDTH_DEFAULT = 288;
+const LIST_WIDTH_MIN = 220;
+const LIST_WIDTH_MAX = 520;
+
+function getMaxListWidth(): number {
+  if (typeof window === "undefined") return LIST_WIDTH_MAX;
+  return Math.max(LIST_WIDTH_MIN, Math.min(LIST_WIDTH_MAX, window.innerWidth - 520));
+}
+
+function clampListWidth(width: number): number {
+  return Math.round(Math.max(LIST_WIDTH_MIN, Math.min(getMaxListWidth(), width)));
+}
+
+function loadListWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(LIST_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw > 0) return clampListWidth(raw);
+  } catch {
+    // 忽略存储受限
+  }
+  return LIST_WIDTH_DEFAULT;
+}
+
+function saveListWidth(width: number): void {
+  try {
+    localStorage.setItem(LIST_WIDTH_KEY, String(width));
+  } catch {
+    // 忽略存储受限
+  }
+}
+
 export function MiraApp({
   data,
   run,
@@ -514,6 +556,70 @@ export function MiraApp({
 }) {
   const [section, setSection] = useState<NavSection>(readInitialSection);
   const [listCollapsed, setListCollapsed] = useState(false);
+  const [listWidth, setListWidth] = useState<number>(loadListWidth);
+  const [resizingList, setResizingList] = useState(false);
+  const dragRef = useRef<{ startX: number; startW: number } | null>(null);
+  const listWidthRef = useRef(listWidth);
+  listWidthRef.current = listWidth;
+
+  useEffect(() => {
+    const onResize = () => {
+      setListWidth((prev) => {
+        const next = clampListWidth(prev);
+        return next === prev ? prev : next;
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const handleListResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = { startX: e.clientX, startW: listWidthRef.current };
+    setResizingList(true);
+  };
+
+  const handleListResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    const next = clampListWidth(dragRef.current.startW + (e.clientX - dragRef.current.startX));
+    setListWidth(next);
+  };
+
+  const handleListResizeEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setResizingList(false);
+    saveListWidth(listWidthRef.current);
+  };
+
+  const handleListResizeReset = () => {
+    const next = clampListWidth(LIST_WIDTH_DEFAULT);
+    setListWidth(next);
+    saveListWidth(next);
+  };
+
+  const handleListResizeKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 32 : 16;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      const next = clampListWidth(listWidthRef.current - step);
+      setListWidth(next);
+      saveListWidth(next);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      const next = clampListWidth(listWidthRef.current + step);
+      setListWidth(next);
+      saveListWidth(next);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      handleListResizeReset();
+    }
+  };
 
   const [msgTab, setMsgTab] = useState<MsgTab>("all");
   const [msgSearch, setMsgSearch] = useState("");
@@ -527,8 +633,9 @@ export function MiraApp({
   const [taskSearch, setTaskSearch] = useState("");
 
   const [teamSub, setTeamSub] = useState<TeamSub>(readInitialTeamSub);
+  const [selectedSquadId, setSelectedSquadId] = useState("");
+  const [squadTab, setSquadTab] = useState<SquadTabId>("board");
   const [teamSearch, setTeamSearch] = useState("");
-  const [teamRosterOpen, setTeamRosterOpen] = useState(true);
   const [marketSeg, setMarketSeg] = useState<MarketSeg>("intent");
   const [marketQuery, setMarketQuery] = useState("");
   const [marketFilter, setMarketFilter] = useState<"全部" | "已有" | "可添加">("全部");
@@ -594,6 +701,8 @@ export function MiraApp({
       setToolPop(null);
       if (location.hash === "#office") setTeamSub("office");
       if (location.hash === "#market") setTeamSub("market");
+      if (location.hash === "#now") setTeamSub("now");
+      if (location.hash === "#team") setTeamSub("squads");
     };
     addEventListener("hashchange", onHash);
     return () => removeEventListener("hashchange", onHash);
@@ -658,7 +767,7 @@ export function MiraApp({
 
   // ── 统一推导数据 ──
   const botsWithStatus = useMemo(() => {
-    const order = { decision: 0, running: 1, idle: 2, off: 3 } as const;
+    const order = { decision: 0, running: 1, blocked: 2, idle: 3, off: 4 } as const;
     return data.bots
       .map((bot) => {
         const status = getUnifiedBotStatus(bot, data.tasks);
@@ -694,6 +803,20 @@ export function MiraApp({
   const approvalCount = reviews.length + proposalCount;
 
   const squads = useMemo(() => deriveSquads(data.bots), [data.bots]);
+  const squadProjects = useMemo(
+    () => loadRecord(SQUAD_PROJECTS_KEY),
+    [data.projects.length, section],
+  );
+  const squadSummaries = useMemo(
+    () => deriveSquadSummaries(squads, data.tasks, data.projects, squadProjects),
+    [squads, data.tasks, data.projects, squadProjects],
+  );
+  const currentSquadSummary = useMemo(
+    () =>
+      squadSummaries.find((s) => s.squad.id === selectedSquadId) ||
+      squadSummaries[0],
+    [squadSummaries, selectedSquadId],
+  );
   const artifacts = useMemo(() => extractLibraryArtifacts(data.tasks), [data.tasks]);
   const memories = data.memories?.memories || [];
   const packages = data.marketplace?.packages || [];
@@ -1373,136 +1496,37 @@ export function MiraApp({
     }
 
     if (section === "team") {
-      // 对标图 3：成员页左侧（标题 + ● 本机 + 搜索 + 4 导航项 + 可折叠同事列表与 +）
-      const items: { id: TeamSub; title: string; sub: string; icon: typeof Users; badge?: number }[] = [
-        {
-          id: "now",
-          title: "现在",
-          sub: decisionCount > 0 ? `${decisionCount} 人等你决策` : runningBotCount > 0 ? `${runningBotCount} 人工作中` : "谁在做什么",
-          icon: Zap,
-          badge: decisionCount || undefined,
-        },
-        {
-          id: "market",
-          title: "同事市场",
-          sub: "按想做的事找人",
-          icon: Store,
-        },
-        { id: "office", title: "办公室视图", sub: "工位实时看板", icon: Monitor },
-        {
-          id: "squads",
-          title: "团队小队",
-          sub: squads.map((s) => s.shortName).join(" · ") || "按场景分工",
-          icon: Users,
-        },
-      ];
-      const visibleRoster = botsWithStatus.filter(({ bot }) => {
-        const q = teamSearch.trim().toLowerCase();
-        return (
-          !q ||
-          `${bot.name} ${getBotDisplayTitle(bot).displayName} ${bot.description}`
-            .toLowerCase()
-            .includes(q)
-        );
-      });
-
       return (
-        <>
-          <div className="m-list-hd">
-            <div className="m-list-hd-col">
-              <h2>AI 同事</h2>
-              <span className="m-space-badge">
-                <i className={"m-space-dot" + (offline ? " warn" : "")} />
-                本机{offline ? " · 离线" : ""}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="m-icon-btn"
-              title="收起列表"
-              aria-label="收起列表"
-              onClick={() => setListCollapsed(true)}
-            >
-              <PanelLeftClose />
-            </button>
-          </div>
-          <div className="m-search-wrap">
-            <Search />
-            <input
-              type="search"
-              placeholder="搜索同事和成员"
-              value={teamSearch}
-              onChange={(e) => setTeamSearch(e.target.value)}
-            />
-          </div>
-          <div className="m-rows">
-            {items.map((it) => {
-              const Icon = it.icon;
-              return (
-                <button
-                  key={it.id}
-                  type="button"
-                  className={"m-row" + (teamSub === it.id ? " on" : "")}
-                  onClick={() => {
-                    setTeamSub(it.id);
-                    setDrawer(null);
-                  }}
-                >
-                  <span className="m-row-icon">
-                    <Icon />
-                  </span>
-                  <div className="m-row-body">
-                    <div className="m-row-t">{it.title}</div>
-                    <div className="m-row-s single">{it.sub}</div>
-                  </div>
-                  {it.badge ? <span className="m-row-count warn">{it.badge}</span> : null}
-                </button>
-              );
-            })}
-
-            <div className="m-row-group-hd">
-              <button
-                type="button"
-                className="m-row-group-toggle"
-                onClick={() => setTeamRosterOpen((v) => !v)}
-              >
-                {teamRosterOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <span>同事 {activeBotList.length}</span>
-              </button>
-              <button
-                type="button"
-                className="m-icon-btn"
-                title="添加 AI 同事"
-                aria-label="添加 AI 同事"
-                disabled={readOnly}
-                onClick={() => setBotFormTarget(null)}
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-
-            {teamRosterOpen &&
-              visibleRoster.map(({ bot, status }) => {
-                const disp = getBotDisplayTitle(bot);
-                return (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    className={"m-row" + (drawer?.kind === "bot" && drawer.botId === bot.id ? " on" : "")}
-                    onClick={() => setDrawer({ kind: "bot", botId: bot.id })}
-                  >
-                    <BotAvatar bot={bot} dotColor={status.dotColor} />
-                    <div className="m-row-body">
-                      <div className="m-row-t">{disp.displayName}</div>
-                      <div className="m-row-s single">
-                        {status.tone === "idle" ? getBotPersonaGuide(bot).tagline : status.sentence}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-          </div>
-        </>
+        <TeamListPane
+          summaries={squadSummaries}
+          selectedSquadId={currentSquadSummary?.squad.id || ""}
+          teamSub={teamSub}
+          teamSearch={teamSearch}
+          onTeamSearch={setTeamSearch}
+          onSelectSquad={(id) => {
+            setSelectedSquadId(id);
+            setTeamSub("squads");
+            setSquadTab("board");
+            setDrawer(null);
+          }}
+          onSelectSub={(sub) => {
+            setTeamSub(sub);
+            setDrawer(null);
+          }}
+          onCollapse={() => setListCollapsed(true)}
+          onOpenBotDrawer={(botId) => setDrawer({ kind: "bot", botId })}
+          onAddBot={() => setBotFormTarget(null)}
+          onClickDecisions={openDecisions}
+          data={data}
+          reviews={reviews}
+          proposalCount={proposalCount}
+          decisionCount={decisionCount}
+          runningBotCount={runningBotCount}
+          botsWithStatus={botsWithStatus}
+          offline={offline}
+          readOnly={readOnly}
+          drawerBotId={drawer?.kind === "bot" ? drawer.botId : undefined}
+        />
       );
     }
 
@@ -1738,6 +1762,84 @@ export function MiraApp({
     }
 
     if (section === "team") {
+      if (teamSub === "squads") {
+        if (!currentSquadSummary) {
+          return (
+            <>
+              <header className="m-mhd">
+                {expandBtn}
+                <div className="m-mhd-title">
+                  <h3>团队</h3>
+                </div>
+              </header>
+              <div className="m-main-scroll">
+                <div className="m-empty-box">
+                  <h4>还没有启用的小队</h4>
+                  <p>先添加一位 AI 同事，或去同事市场安装常用角色，团队会自动整理成小队并开启任务黑板。</p>
+                  <div className="tb-empty-actions">
+                    <button
+                      type="button"
+                      className="m-btn"
+                      disabled={readOnly}
+                      onClick={() => setBotFormTarget(null)}
+                    >
+                      添加 AI 同事
+                    </button>
+                    <button
+                      type="button"
+                      className="m-btn ghost"
+                      onClick={() => setTeamSub("market")}
+                    >
+                      去同事市场看看
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
+          );
+        }
+        return (
+          <SquadBlackboardMain
+            summary={currentSquadSummary}
+            tab={squadTab}
+            onTabChange={setSquadTab}
+            data={data}
+            run={run}
+            busy={busy}
+            readOnly={readOnly}
+            offline={offline}
+            selectedTaskId={drawer?.kind === "contract" ? drawer.taskId : ""}
+            expandBtn={expandBtn}
+            onPickContract={(taskId) =>
+              setDrawer({
+                kind: "contract",
+                taskId,
+                squadId: currentSquadSummary.squad.id,
+              })
+            }
+            onOpenBotDrawer={(botId) => setDrawer({ kind: "bot", botId })}
+            onOpenOffice={() => {
+              setTeamSub("office");
+              setDrawer(null);
+            }}
+            onPublishTask={() =>
+              create({
+                mode: currentSquadSummary.squad.defaultMode,
+                projectId: currentSquadSummary.project?.id,
+                cwd: currentSquadSummary.project?.rootPath,
+                maxMembers: currentSquadSummary.squad.defaultBudget.maxMembers,
+                maxRounds: currentSquadSummary.squad.defaultBudget.maxRounds,
+              })
+            }
+            onOpenTaskModal={openTaskModal}
+            onOpenMemoryAdd={() => setMemoryAddOpen(true)}
+            onOpenConfigEngine={() => setEnvSetupOpen(true)}
+            create={create}
+            selectedTopicId={selectedTopicId}
+            onSelectTopic={setSelectedTopicId}
+          />
+        );
+      }
       const officeProject = data.projects.find((p) => p.id === officeProjectId);
       const officeBots = officeProject
         ? data.bots.filter((b) => officeProject.members.some((m) => m.botId === b.id))
@@ -1752,15 +1854,10 @@ export function MiraApp({
                   ? "现在 · 谁在做什么"
                   : teamSub === "office"
                     ? "办公室视图"
-                    : teamSub === "market"
-                      ? "同事市场"
-                      : "团队小队"}
+                    : "同事市场"}
               </h3>
               {teamSub === "market" && (
                 <div className="m-sub">按想做的事找，不用懂能力分类</div>
-              )}
-              {teamSub === "squads" && (
-                <div className="m-sub">按协作场景分工，方便一起推进</div>
               )}
             </div>
             <div className="m-mhd-right">
@@ -2264,80 +2361,6 @@ export function MiraApp({
                 )}
               </>
             )}
-
-            {teamSub === "squads" && (
-              <div className="m-cards">
-                {squads.map((sq) => {
-                  const sqDesc = getSquadValueDesc(sq.id, sq.defaultMode);
-                  const openSquadDrawer = () =>
-                    setDrawer({
-                      kind: "bundle",
-                      title: sq.name,
-                      starter: sqDesc,
-                      uninstalledPackageIds: [],
-                      members: sq.members.map((m) => {
-                        const g = getBotPersonaGuide(m);
-                        return {
-                          id: m.id,
-                          name: getBotDisplayTitle(m).firstName,
-                          installedBot: m,
-                          whatIDo: g.whatIDo,
-                          willAskBeforeStart: g.willAskBeforeStart,
-                          samplePrompts: g.samplePrompts,
-                        };
-                      }),
-                    });
-                  return (
-                    <article
-                      className="m-bundle-card m-squad-card"
-                      key={sq.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={openSquadDrawer}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          openSquadDrawer();
-                        }
-                      }}
-                    >
-                      <div className="m-bundle-hd">
-                        <h4>{sq.name}</h4>
-                        <span className="m-bundle-count">{sq.members.length} 个同事</span>
-                      </div>
-                      <p className="m-bundle-sub">{sqDesc}</p>
-                      <div className="m-bundle-members">
-                        {sq.members.map((m) => {
-                          const st = getUnifiedBotStatus(m, data.tasks);
-                          return (
-                            <div key={m.id} className="m-bundle-member">
-                              <BotAvatar bot={m} size="xs" dotColor={st.dotColor} onMain />
-                              <span className="m-bundle-member-name">
-                                {getBotDisplayTitle(m).firstName}
-                              </span>
-                              <span className="m-bundle-member-line">
-                                <span className="m-bundle-member-desc">
-                                  {getBotPersonaGuide(m).tagline}
-                                </span>
-                                {st.tone !== "idle" && (
-                                  <span className="m-bundle-have">{st.label}</span>
-                                )}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </article>
-                  );
-                })}
-                {!squads.length && (
-                  <div className="m-empty-box">
-                    <h4>还没有启用的小队</h4>
-                    <p>启用或添加 AI 同事后，这里会自动按协作场景整理成小队。</p>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </>
       );
@@ -2823,7 +2846,7 @@ export function MiraApp({
   }
 
   return (
-    <div className="m-shell">
+    <div className={"m-shell" + (resizingList ? " is-resizing" : "")}>
       {/* 第一栏：54px 极简纯图标导航栏（对标实机图 1 / 图 4） */}
       <nav className="m-rail" aria-label="主导航">
         <div className="m-rail-drag" aria-hidden="true" />
@@ -2862,8 +2885,8 @@ export function MiraApp({
         <button
           type="button"
           className={"m-nav" + (section === "team" ? " on" : "")}
-          data-tip="AI 同事"
-          aria-label="AI 同事"
+          data-tip="团队"
+          aria-label="团队"
           aria-current={section === "team" ? "page" : undefined}
           onClick={() => goSection("team")}
         >
@@ -2970,9 +2993,36 @@ export function MiraApp({
         </div>
       </nav>
 
-      {/* 第二栏：可收起模块列表 */}
-      <aside className={"m-list" + (listCollapsed ? " collapsed" : "")} aria-label="列表栏">
+      {/* 第二栏：可收起、可拖拽调宽模块列表 */}
+      <aside
+        className={"m-list" + (listCollapsed ? " collapsed" : "")}
+        aria-label="列表栏"
+        style={
+          listCollapsed
+            ? undefined
+            : ({ "--m-list-w": `${listWidth}px` } as React.CSSProperties)
+        }
+      >
         {renderSecondColumn()}
+        {!listCollapsed && (
+          <div
+            className="m-list-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整列表栏宽度"
+            aria-valuemin={LIST_WIDTH_MIN}
+            aria-valuemax={getMaxListWidth()}
+            aria-valuenow={listWidth}
+            tabIndex={0}
+            title="拖动调整宽度，双击恢复默认"
+            onPointerDown={handleListResizeStart}
+            onPointerMove={handleListResizeMove}
+            onPointerUp={handleListResizeEnd}
+            onPointerCancel={handleListResizeEnd}
+            onDoubleClick={handleListResizeReset}
+            onKeyDown={handleListResizeKey}
+          />
+        )}
       </aside>
 
       {/* 第三栏：主内容 */}
@@ -2992,6 +3042,19 @@ export function MiraApp({
         onAskBot={(b, prompt) => openDmWithBot(b, prompt)}
         onEditBot={(b) => setBotFormTarget(b)}
         onOpenTaskModal={openTaskModal}
+        renderContract={(contractTask, sqId) => (
+          <ContractDrawerBody
+            task={contractTask}
+            squad={squads.find((s) => s.id === sqId) || currentSquadSummary?.squad}
+            data={data}
+            run={run}
+            busy={busy}
+            readOnly={readOnly}
+            onClose={() => setDrawer(null)}
+            onOpenTaskModal={openTaskModal}
+            onCreateTask={create}
+          />
+        )}
       />
 
       {/* 第五栏：44px 右侧工具微轨 + 贴右轻浮层（对标实机图 1 / 图 2 / 图 3） */}

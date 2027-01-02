@@ -28,6 +28,7 @@ export type DrawerPayload =
   | { kind: "bot"; botId: string }
   | { kind: "artifact"; item: LibraryArtifactItem }
   | { kind: "task"; taskId: string }
+  | { kind: "contract"; taskId: string; squadId?: string }
   | {
       kind: "bundle";
       title: string;
@@ -94,6 +95,7 @@ export function MiraDrawer({
   onAskBot,
   onEditBot,
   onOpenTaskModal,
+  renderContract,
 }: {
   payload: DrawerPayload;
   data: Data;
@@ -107,6 +109,7 @@ export function MiraDrawer({
   onAskBot: (bot: Bot, prompt?: string) => void;
   onEditBot: (bot: Bot) => void;
   onOpenTaskModal: (taskId: string) => void;
+  renderContract?: (task: Task, squadId?: string) => React.ReactNode;
 }) {
   const isOpen = !!payload;
   const [bundleTabIdx, setBundleTabIdx] = useState(0);
@@ -118,7 +121,7 @@ export function MiraDrawer({
       ? data.bots.find((b) => b.id === payload.botId)
       : undefined;
   const task =
-    payload?.kind === "task"
+    payload?.kind === "task" || payload?.kind === "contract"
       ? data.tasks.find((t) => t.taskId === payload.taskId)
       : undefined;
 
@@ -312,6 +315,8 @@ export function MiraDrawer({
             </div>
           </>
         )}
+
+        {payload?.kind === "contract" && task && renderContract?.(task, payload.squadId)}
 
         {payload?.kind === "task" && task && (() => {
           const isArb = isArbitrationTask(task);

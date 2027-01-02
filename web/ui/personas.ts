@@ -7,7 +7,7 @@ import {
   type BotOfficeStatus,
 } from "./squads";
 
-export type UnifiedTone = "decision" | "running" | "idle" | "off";
+export type UnifiedTone = "decision" | "running" | "blocked" | "idle" | "off";
 
 export interface UnifiedBotStatus {
   tone: UnifiedTone;
@@ -20,13 +20,14 @@ export interface UnifiedBotStatus {
 export const STATUS_DOT_COLOR: Record<UnifiedTone, string> = {
   decision: "#e8a13a",
   running: "#1e9e5a",
+  blocked: "#d93025",
   idle: "#9a9a9a",
   off: "#c9c9c4",
 };
 
 /**
- * 全站唯一状态口径（消息列表 / AI 同事与办公室 / 详情抽屉三处共用）。
- * 优先级严格为：等决策 > 执行中 > 空闲（已停用单列）。
+ * 全站唯一状态口径（团队页 / 黑板 / 成员条 / 待我决策 / 消息列表 / 办公室 / 详情抽屉共用）。
+ * 优先级严格为：等你决策 > 执行中 > 阻塞 > 空闲（已停用单列）。
  * 状态完全从真实 tasks 推导，绝不使用硬编码假状态。
  */
 export function getUnifiedBotStatus(
@@ -46,16 +47,38 @@ export function getUnifiedBotStatus(
     };
   }
 
+  if (office.task?.status === "PAUSED_INFRA" || office.label === "阻塞") {
+    const taskTitle = office.task ? title(office.task) : office.taskText;
+    return {
+      tone: "blocked",
+      dotColor: STATUS_DOT_COLOR.blocked,
+      label: "阻塞",
+      sentence: office.task ? `执行受阻（通道暂停）：${taskTitle}` : office.taskText,
+      office,
+    };
+  }
+
   if (office.state === "wait") {
     const taskTitle = office.task ? title(office.task) : office.taskText;
     const isArb = office.task ? isArbitrationTask(office.task) : false;
     return {
       tone: "decision",
       dotColor: STATUS_DOT_COLOR.decision,
-      label: isArb ? "等你拍板" : "等决策",
+      label: isArb ? "等你拍板" : "等你决策",
       sentence: office.task
         ? `${isArb ? "有一处要你确认" : "已交付，等你验收"}：${taskTitle}`
         : office.taskText,
+      office,
+    };
+  }
+
+  if (office.task?.status === "QUEUED" || office.label === "排队中") {
+    const taskTitle = office.task ? title(office.task) : office.taskText;
+    return {
+      tone: "blocked",
+      dotColor: STATUS_DOT_COLOR.blocked,
+      label: "排队待派",
+      sentence: office.task ? `正在等待派活或资源：${taskTitle}` : office.taskText,
       office,
     };
   }
