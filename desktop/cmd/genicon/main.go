@@ -48,6 +48,7 @@ const (
 
 func main() {
 	dir := flag.String("dir", ".", "target desktop directory")
+	fromICO := flag.Bool("from-ico", false, "reuse existing assets/guse-icon.ico frames to regenerate .syso resources")
 	flag.Parse()
 
 	assetsDir := filepath.Join(*dir, "assets")
@@ -55,28 +56,40 @@ func main() {
 		fatalf("mkdir assets: %v", err)
 	}
 
-	svg := buildSVG()
-	if err := os.WriteFile(filepath.Join(assetsDir, "guse-icon.svg"), []byte(svg), 0o644); err != nil {
-		fatalf("write svg: %v", err)
-	}
-
-	images := make([][]byte, len(windowsIconSizes))
-	for i, size := range windowsIconSizes {
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, renderIcon(size)); err != nil {
-			fatalf("encode %dpx png: %v", size, err)
+	var images [][]byte
+	if *fromICO {
+		var err error
+		images, err = readICOFrames(filepath.Join(assetsDir, "guse-icon.ico"))
+		if err != nil {
+			fatalf("read ico frames: %v", err)
 		}
-		images[i] = buf.Bytes()
-	}
+		if len(images) != len(windowsIconSizes) {
+			fatalf("expected %d ico frames, got %d", len(windowsIconSizes), len(images))
+		}
+	} else {
+		svg := buildSVG()
+		if err := os.WriteFile(filepath.Join(assetsDir, "guse-icon.svg"), []byte(svg), 0o644); err != nil {
+			fatalf("write svg: %v", err)
+		}
 
-	// Largest frame is 256x256.
-	if err := os.WriteFile(filepath.Join(assetsDir, "guse-icon.png"), images[len(images)-1], 0o644); err != nil {
-		fatalf("write png: %v", err)
-	}
+		images = make([][]byte, len(windowsIconSizes))
+		for i, size := range windowsIconSizes {
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, renderIcon(size)); err != nil {
+				fatalf("encode %dpx png: %v", size, err)
+			}
+			images[i] = buf.Bytes()
+		}
 
-	ico := buildICO(images)
-	if err := os.WriteFile(filepath.Join(assetsDir, "guse-icon.ico"), ico, 0o644); err != nil {
-		fatalf("write ico: %v", err)
+		// Largest frame is 256x256.
+		if err := os.WriteFile(filepath.Join(assetsDir, "guse-icon.png"), images[len(images)-1], 0o644); err != nil {
+			fatalf("write png: %v", err)
+		}
+
+		ico := buildICO(images)
+		if err := os.WriteFile(filepath.Join(assetsDir, "guse-icon.ico"), ico, 0o644); err != nil {
+			fatalf("write ico: %v", err)
+		}
 	}
 
 	for _, arch := range []string{"amd64", "arm64"} {
@@ -91,6 +104,33 @@ func main() {
 	}
 
 	fmt.Printf("generated Guse icon assets and Windows .syso resources in %s\n", *dir)
+}
+
+func readICOFrames(path string) ([][]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < 6 {
+		return nil, fmt.Errorf("ico header too short")
+	}
+	count := int(binary.LittleEndian.Uint16(raw[4:6]))
+	if len(raw) < 6+16*count {
+		return nil, fmt.Errorf("ico directory truncated")
+	}
+	frames := make([][]byte, count)
+	for i := 0; i < count; i++ {
+		entry := raw[6+16*i : 6+16*(i+1)]
+		size := int(binary.LittleEndian.Uint32(entry[8:12]))
+		off := int(binary.LittleEndian.Uint32(entry[12:16]))
+		if off < 0 || size < 0 || off+size > len(raw) {
+			return nil, fmt.Errorf("ico frame %d out of bounds", i)
+		}
+		buf := make([]byte, size)
+		copy(buf, raw[off:off+size])
+		frames[i] = buf
+	}
+	return frames, nil
 }
 
 func fatalf(format string, args ...any) {

@@ -502,7 +502,7 @@ export function ArbitrationActions({ task: t, data, run, blocked }: {
       });
       setMode(undefined);
       setFeedback("");
-    }, action === "abort" ? "已终止任务" : "已继续执行，本次决定不扣信用分");
+    }, action === "abort" ? "已终止任务" : "已继续执行");
   }
   return <div className="decision-controls">
     {mode === "clarify" && <textarea aria-label="补充说明" rows={2} value={feedback} onChange={e => setFeedback(e.target.value)}

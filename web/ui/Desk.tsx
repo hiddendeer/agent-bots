@@ -1689,22 +1689,13 @@ export function Desk(props: Props) {
       <div className="d-left">
         <div className="d-left-drag">
           <span className="d-brand-mark" data-brand-mark="G" aria-hidden="true">
-            <svg className="d-brand-svg" viewBox="0 0 256 256">
-              <rect
-                x="14.75"
-                y="14.75"
-                width="226.50"
-                height="226.50"
-                rx="51.25"
-                fill="#EEF1F5"
-                stroke="#D6DCE5"
-                strokeWidth="5.5"
-              />
-              <path
-                d="M 178.43 88.60 A 64 64 0 1 0 191.50 120.00 L 129 120 L 129 142 L 166.54 142.00 A 41 41 0 1 1 160.31 102.76 Z"
-                fill="#2D3748"
-              />
-            </svg>
+            <img
+              className="d-brand-svg"
+              src="/avatars/guse-logo.webp?v=2"
+              alt=""
+              draggable={false}
+              style={{ borderRadius: 6, objectFit: "contain" }}
+            />
           </span>
           <span className="d-brand">Guse</span>
         </div>

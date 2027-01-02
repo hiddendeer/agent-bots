@@ -208,9 +208,9 @@ function displayLabel(bot: Bot): string {
 }
 
 function dotColor(state: OfficeState): string {
-  if (state === "work") return "#2e7d4f";
+  if (state === "work") return "#1e9e5a";
   if (state === "wait") return "#e8a13a";
-  return "#c4c4c4";
+  return "#9a9a9a";
 }
 
 function handleKey(e: KeyboardEvent<SVGGElement>, fn: () => void) {
@@ -268,7 +268,7 @@ function SeatedPerson({
     >
       <title>
         {bot.name} · {status.bubble || status.label}
-        {status.task ? ` · ${status.taskText}` : ""} · 信用 {bot.creditScore}
+        {status.task ? ` · ${status.taskText}` : ""} · 已完成 {bot.stats.completed} 项
       </title>
 
       {/* 选中高亮光环 */}
@@ -593,7 +593,7 @@ function WalkerPerson({
         onKeyDown={(e) => handleKey(e, onSelect)}
       >
         <title>
-          {bot.name} · {status.label} · 信用 {bot.creditScore}
+          {bot.name} · {status.label} · 已完成 {bot.stats.completed} 项
         </title>
 
         <ellipse

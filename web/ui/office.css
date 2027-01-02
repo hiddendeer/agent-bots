@@ -100,7 +100,7 @@
   }
 
   .office-legend-dot.work {
-    background: #2e7d4f;
+    background: #1e9e5a;
   }
 
   .office-legend-dot.wait {
@@ -108,7 +108,7 @@
   }
 
   .office-legend-dot.idle {
-    background: #c4c4c4;
+    background: #9a9a9a;
   }
 
   .office-floors {

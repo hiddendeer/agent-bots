@@ -1,0 +1,174 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>Guse 原型 · Mira 骨架</title>
+<style>
+*{box-sizing:border-box}body{font-family:"Microsoft YaHei",sans-serif;margin:0;background:#f5f5f5;color:#1a1a1a;height:100vh;display:flex}
+.rail{width:76px;background:#f0f0f0;display:flex;flex-direction:column;align-items:center;padding:14px 0;gap:6px}
+.rail .logo{width:40px;height:40px;border-radius:12px;background:#1a73e8;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px;margin-bottom:14px}
+.nav{width:60px;padding:9px 0;border-radius:12px;text-align:center;font-size:12px;color:#6b6b6b;cursor:pointer}
+.nav .ic{font-size:20px;display:block;margin-bottom:3px}
+.nav:hover{background:#e6e6e6}.nav.on{background:#fff;color:#1a1a1a;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.rail .sp{flex:1}
+.rail .me{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#a8c3e0,#6d94c4);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;cursor:pointer}
+.list{width:300px;background:#fafafa;border-right:1px solid #ececec;display:flex;flex-direction:column}
+.list .hd{padding:18px 18px 10px;display:flex;justify-content:space-between;align-items:center}
+.list .hd h2{font-size:18px;margin:0}
+.btn{background:#1a73e8;color:#fff;border:0;border-radius:999px;padding:8px 16px;font-size:13px;cursor:pointer}
+.btn.ghost{background:#f2f2f2;color:#333}
+.search{margin:0 18px 12px;background:#f0f0f0;border-radius:10px;padding:9px 12px;color:#9a9a9a;font-size:13px}
+.tabs{display:flex;gap:6px;padding:0 18px 12px}
+.tab{padding:6px 14px;border-radius:999px;font-size:13px;color:#6b6b6b;cursor:pointer}
+.tab.on{background:#1a1a1a;color:#fff}
+.rows{flex:1;overflow:auto;padding:0 10px}
+.row{display:flex;gap:12px;padding:12px 10px;border-radius:14px;cursor:pointer}
+.row:hover{background:#f0f0f0}.row.on{background:#eef3fb}
+.av{width:44px;height:44px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;position:relative}
+.av i{position:absolute;right:0;bottom:0;width:11px;height:11px;border-radius:50%;border:2px solid #fff}
+.row .t{font-weight:600;font-size:14.5px}
+.row .s{color:#6b6b6b;font-size:12.5px;margin-top:3px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.row .time{margin-left:auto;color:#9a9a9a;font-size:11.5px;flex:none}
+.main{flex:1;background:#fff;display:flex;flex-direction:column;min-width:0}
+.mhd{padding:16px 26px;border-bottom:1px solid #f0f0f0;display:flex;align-items:center;gap:12px}
+.mhd h3{margin:0;font-size:16px}.mhd .sub{color:#9a9a9a;font-size:12.5px}
+.mhd .right{margin-left:auto;color:#9a9a9a;font-size:12.5px}
+.chat{flex:1;overflow:auto;padding:26px}
+.msg{max-width:640px;margin-bottom:22px}
+.msg .who{font-size:12.5px;color:#9a9a9a;margin-bottom:6px}
+.bub{background:#f5f5f5;border-radius:18px;padding:14px 18px;font-size:14.5px;line-height:1.65}
+.msg.me{margin-left:auto}.msg.me .bub{background:#dbe9fb}
+.chips{display:flex;gap:8px;flex-wrap:wrap;padding:0 26px 12px}
+.chip{border:1px solid #e4e4e4;border-radius:999px;padding:8px 14px;font-size:13px;color:#444;cursor:pointer;background:#fff}
+.chip:hover{border-color:#1a73e8;color:#1a73e8}
+.composer{margin:0 26px 24px;border:1px solid #ececec;border-radius:24px;padding:16px 18px;box-shadow:0 8px 32px rgba(0,0,0,.06)}
+.composer .in{color:#9a9a9a;font-size:14.5px;margin-bottom:14px}
+.composer .tools{display:flex;gap:14px;color:#9a9a9a;font-size:17px;align-items:center}
+.composer .send{margin-left:auto;width:36px;height:36px;border-radius:50%;background:#1a73e8;color:#fff;display:flex;align-items:center;justify-content:center;font-size:16px}
+.drawer{width:0;overflow:hidden;background:#fff;border-left:1px solid #ececec;transition:width .22s}
+.drawer.open{width:340px}
+.drawer .in{width:340px;padding:22px;overflow:auto;height:100%}
+.drawer h4{margin:20px 0 8px;font-size:13px;color:#9a9a9a}
+.drawer p{font-size:14px;line-height:1.65;margin:0}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.28);display:none;align-items:center;justify-content:center}
+.modal.open{display:flex}
+.sheet{background:#fff;border-radius:20px;width:760px;height:520px;display:flex;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.2)}
+.sheet .side{width:200px;background:#fafafa;padding:20px 12px}
+.sheet .side div{padding:9px 12px;border-radius:10px;font-size:14px;color:#444;cursor:pointer}
+.sheet .side div.on{background:#f0f0f0;color:#1a1a1a}
+.sheet .body{flex:1;padding:26px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:22px 26px;overflow:auto}
+.card{border:1px solid #ececec;border-radius:16px;padding:18px}
+.card h4{margin:0 0 6px;font-size:15px}.card p{margin:0;color:#6b6b6b;font-size:13px;line-height:1.55}
+.card .ft{margin-top:14px;display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:#9a9a9a}
+
+body{background:#fff;font-size:14px;-webkit-font-smoothing:antialiased}
+.rail{width:68px;background:#f7f7f5;border-right:1px solid #efefed;padding:12px 0;gap:2px}
+.rail .logo{width:36px;height:36px;border-radius:10px;background:#111;font-size:17px;margin-bottom:16px}
+.nav{width:56px;padding:8px 0;border-radius:10px;font-size:11px;color:#8a8a86}
+.nav .ic{font-size:19px;margin-bottom:2px;filter:grayscale(1);opacity:.75}
+.nav:hover{background:#efefed}.nav.on{background:#e9e9e6;color:#111;box-shadow:none}
+.nav.on .ic{opacity:1}
+.rail .me{width:36px;height:36px;background:linear-gradient(135deg,#8fb3d9,#5b84b8);font-size:14px}
+.list{width:288px;background:#fbfbfa;border-right:1px solid #efefed}
+.list .hd{padding:20px 20px 12px}.list .hd h2{font-size:17px;font-weight:650}
+.btn{background:#111;padding:7px 15px;font-size:13px;font-weight:550}
+.btn:hover{background:#333}.btn.ghost{background:#f0f0ee;color:#333}
+.search{margin:0 16px 12px;background:#f0f0ee;border-radius:9px;padding:8px 12px;font-size:13px}
+.tabs{padding:0 16px 10px;gap:4px}
+.tab{padding:5px 13px;font-size:13px;color:#8a8a86}
+.tab.on{background:#111}
+.rows{padding:0 8px}
+.row{gap:11px;padding:11px 10px;border-radius:12px}
+.row:hover{background:#f3f3f1}.row.on{background:#eeeeea}
+.av{width:42px;height:42px;font-size:15px}
+.av i{width:10px;height:10px}
+.row .t{font-size:14px;font-weight:600}
+.row .s{font-size:12.5px;color:#8a8a86;margin-top:2px}
+.mhd{padding:15px 28px;border-bottom:1px solid #f2f2f0}
+.mhd h3{font-size:15.5px;font-weight:650}.mhd .sub{color:#a3a39e;font-size:12px;margin-top:1px}
+.mhd .right{color:#a3a39e;font-size:12px}
+.chat{padding:30px 28px}
+.msg{max-width:600px;margin-bottom:26px}
+.msg .who{font-size:12px;color:#a3a39e;margin-bottom:7px}
+.bub{background:#f6f6f4;border-radius:16px;padding:13px 17px;font-size:14.5px;line-height:1.7}
+.msg.me .bub{background:#e8f0fe}
+.chips{padding:0 28px 14px;gap:7px}
+.chip{border:1px solid #e9e9e6;padding:7px 14px;font-size:13px;color:#55554f}
+.chip:hover{border-color:#111;color:#111}
+.composer{margin:0 28px 26px;border:1px solid #e9e9e6;border-radius:22px;padding:15px 18px;box-shadow:0 6px 28px rgba(0,0,0,.05)}
+.composer .in{font-size:14.5px;color:#a3a39e}
+.composer .send{background:#111;width:34px;height:34px}
+.drawer{border-left:1px solid #efefed}
+.drawer .in{padding:24px}
+.drawer h4{font-size:12px;color:#a3a39e;letter-spacing:.4px}
+.drawer p{font-size:13.5px;line-height:1.7;color:#33332f}
+.cards{gap:12px;padding:24px 28px}
+.card{border:1px solid #efefed;border-radius:16px;padding:20px}
+.card:hover{border-color:#ddd;box-shadow:0 4px 18px rgba(0,0,0,.05)}
+.card h4{font-size:14.5px;font-weight:650}.card p{font-size:13px;color:#8a8a86;line-height:1.6}
+.sheet{border-radius:18px}
+.sheet .side{background:#fbfbfa;border-right:1px solid #efefed}
+.sheet .side div{font-size:13.5px;color:#55554f}
+.sheet .side div.on{background:#eeeeea}
+</style></head><body>
+<div class="rail">
+ <div class="logo">G</div>
+ <div class="nav on" data-v="msg"><span class="ic">💬</span>消息</div>
+ <div class="nav" data-v="task"><span class="ic">✓</span>任务</div>
+ <div class="nav" data-v="team"><span class="ic">👥</span>AI 同事</div>
+ <div class="nav" data-v="lib"><span class="ic">🗂</span>资料库</div>
+ <div class="nav" data-v="plug"><span class="ic">🧩</span>插件</div>
+ <div class="sp"></div>
+ <div class="nav" onclick="document.getElementById('set').classList.add('open')"><span class="ic">⚙</span>设置</div>
+ <div class="me">H</div>
+</div>
+<div class="list" id="list"></div>
+<div class="main" id="main"></div>
+<div class="drawer" id="drawer"><div class="in" id="drawerIn"></div></div>
+<div class="modal" id="set" onclick="if(event.target==this)this.classList.remove('open')">
+ <div class="sheet"><div class="side"><div class="on">智能体</div><div>模型</div><div>额度与用量</div><div>空间</div><div>账号</div><div>外观与语言</div><div>应用与更新</div></div>
+ <div class="body"><h3 style="margin-top:0">外观与语言</h3><p style="color:#6b6b6b;font-size:14px;line-height:1.7">主题：浅色（跟随系统）<br>语言：中文<br>界面字号：标准<br>动效：标准</p>
+ <button class="btn ghost" onclick="document.getElementById('set').classList.remove('open')">关闭</button></div></div>
+</div>
+<script>
+const people=[
+ ['林溪 · PRD评审','linear-gradient(135deg,#a8c3e0,#6d94c4)','林','#1e9e5a','正在评审储能告警需求，等你确认一处口径','刚刚','要评审需求、查规则缺口时找我：业务闭环、图文一致性、验收清单，我先过一遍再交给你。'],
+ ['研发拆解','linear-gradient(135deg,#93bda6,#55806a)','研','#1e9e5a','任务表生成中','12分钟前','需求定了找我：拆成前后端任务、估人天、标依赖，能直接导入 PingCode。'],
+ ['QA 测试','linear-gradient(135deg,#dbb3c2,#b87d94)','Q','#e8a13a','用例已交付，等你决策','5分钟前','提测前找我：标准用例、边界异常、权限回归，冒烟清单一起给。'],
+ ['代码实现','linear-gradient(135deg,#87a6cc,#4a6fa5)','码','#9a9a9a','空闲','昨天','要写代码、修 Bug 时找我，改完自己跑单测再交。'],
+ ['代码审查','linear-gradient(135deg,#b3a6d6,#7d6cae)','审','#9a9a9a','空闲','昨天','合并前找我：只读审查，不动你的代码，问题标等级。'],
+];
+function row(p,i){return `<div class="row ${i==0?'on':''}" onclick="openPerson(${i})"><div class="av" style="background:${p[1]}">${p[2]}<i style="background:${p[3]}"></i></div><div><div class="t">${p[0]}</div><div class="s">${p[4]}</div></div><div class="time">${p[5]}</div></div>`}
+function viewMsg(){
+ document.getElementById('list').innerHTML=`<div class="hd"><h2>消息</h2><button class="btn">发起聊天</button></div><div class="search">搜索消息 · Ctrl+K 去任何地方</div><div class="tabs"><div class="tab on">全部</div><div class="tab">私信</div><div class="tab">话题</div></div><div class="rows">${people.map(row).join('')}</div>`;
+ document.getElementById('main').innerHTML=`<div class="mhd"><div><h3>林溪 · PRD评审</h3><div class="sub">盯需求闭环和规则缺口</div></div><div class="right">内置引擎 · 额度正常</div></div>
+ <div class="chat"><div class="msg"><div class="who">林溪</div><div class="bub">储能告警需求我过完了，有一处口径要你定：地图离线设备数，是按你权限范围内的设备算，还是全站算？定了我把验收清单补齐。</div></div>
+ <div class="msg me"><div class="bub">按权限范围算。</div></div>
+ <div class="msg"><div class="who">林溪</div><div class="bub">好，已记进团队记忆。清单补齐后交研发拆解接力，你在任务里能看到进度。</div></div></div>
+ <div class="chips"><div class="chip">评审一份需求文档</div><div class="chip">这份 PRD 有什么缺口？</div><div class="chip">帮我列验收清单</div></div>
+ <div class="composer"><div class="in">发消息到 林溪，或 @ 其他同事</div><div class="tools"><span>＋</span><span>🖼</span><span>🎙</span><div class="send">↑</div></div></div>`;
+}
+function viewTeam(){
+ document.getElementById('list').innerHTML=`<div class="hd"><h2>AI 同事</h2><button class="btn">添加</button></div><div class="search">搜索同事</div><div class="rows">
+ <div class="row on"><div><div class="t">现在 · 谁在做什么</div><div class="s">2 人工作中 · 1 人等你决策</div></div></div>
+ <div class="row"><div><div class="t">同事市场</div><div class="s">按想做的事找人</div></div></div>
+ <div class="row"><div><div class="t">团队小队</div><div class="s">产研测 · 研发交付 · 代码审查</div></div></div></div>`;
+ document.getElementById('main').innerHTML=`<div class="mhd"><div><h3>同事市场</h3><div class="sub">按想做的事找，不用懂能力分类</div></div></div>
+ <div class="cards">
+ ${[['做产品、写代码','从想法做到上线，出了问题也是它修','已有'],['评审需求、查缺口','PRD 过一遍，验收清单一起给','已有'],['做设计、出图','海报、配图、页面稿','添加'],['写测试、保质量','用例、冒烟、回归','已有'],['查合同、看风险','标出对你不利的条款','添加'],['盯竞品、报变化','定时去看，有变化就告诉你','添加']].map(c=>`<div class="card"><h4>${c[0]}</h4><p>${c[1]}</p><div class="ft"><span>官方</span><button class="btn ${c[2]=='已有'?'ghost':''}">${c[2]}</button></div></div>`).join('')}
+ </div>`;
+}
+function viewSimple(t,s){
+ document.getElementById('list').innerHTML=`<div class="hd"><h2>${t}</h2></div><div class="rows"><div class="row on"><div><div class="t">${s}</div><div class="s">原型占位，结构与消息页一致</div></div></div></div>`;
+ document.getElementById('main').innerHTML=`<div class="mhd"><h3>${t}</h3></div><div class="chat"><div class="msg"><div class="bub">${s}。这一页沿用同样的四栏骨架：左导航、列表、主内容、详情抽屉。</div></div></div>`;
+}
+function openPerson(i){const p=people[i];
+ document.getElementById('drawerIn').innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center"><div class="av" style="background:${p[1]};width:56px;height:56px;font-size:20px">${p[2]}</div><button class="btn ghost" onclick="document.getElementById('drawer').classList.remove('open')">关闭</button></div>
+ <h3 style="margin:14px 0 4px">${p[0]}</h3><p style="color:#6b6b6b">${p[4]}</p>
+ <h4>负责什么</h4><p>${p[6]}</p>
+ <h4>开工前会问</h4><p>要评审的文档或链接；没有的话先发我背景也行。</p>
+ <h4>可以这样问它</h4><p>「评审这份需求，列风险和缺口」<br>「帮我列四列验收清单」</p>
+ <div style="margin-top:24px;display:flex;gap:10px"><button class="btn">派活</button><button class="btn ghost">去待我决策</button></div>`;
+ document.getElementById('drawer').classList.add('open');
+}
+const views={msg:viewMsg,team:viewTeam,task:()=>viewSimple('任务','1 项等你决策 · 15 项已完成'),lib:()=>viewSimple('资料库','产物 12 · 文档 8 · 对外链接 2'),plug:()=>viewSimple('插件','连接器 · 技能 · 扩展')};
+document.querySelectorAll('.nav[data-v]').forEach(n=>n.onclick=()=>{document.querySelectorAll('.nav').forEach(x=>x.classList.remove('on'));n.classList.add('on');views[n.dataset.v]()});
+viewMsg();
+</script></body></html>
